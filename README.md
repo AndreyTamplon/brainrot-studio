@@ -43,7 +43,7 @@ uv run python -c 'from brainrot.media import recognizer; recognizer()'
 
 ## Docker
 
-После создания `.env`:
+Для публикации на сервере перейдите к [развёртыванию на VPS](#развёртывание-на-vps-с-нуля). Для локального запуска создайте `.env` из `.env.example` и выполните команды ниже.
 
 ```sh
 mkdir -p data
@@ -52,34 +52,94 @@ docker compose run --rm studio python scripts/bootstrap_media.py
 docker compose up
 ```
 
-На Linux каталог `data/` должен быть доступен для записи UID 1000. Локальный сервер и контейнер не должны одновременно использовать одну базу. Ключ для контейнера храните в хостовом `.env`: изменение только через UI контейнера не переживёт его пересоздание.
+На Linux каталог `data/` должен быть доступен для записи UID 1000. Локальный сервер и контейнер не должны одновременно использовать одну базу. Ключ для контейнера храните в файле `.env` на хосте.
 
 ## Развёртывание на VPS с нуля
 
-Этот вариант подходит для демонстрации проекта на одном сервере Ubuntu. Nginx принимает HTTPS-запросы, проверяет пароль и передаёт их приложению на `127.0.0.1:8000`. FastAPI отдаёт интерфейс, API и медиа. У всех участников демонстрации общие файлы, история и бюджет.
+После подготовки сервера выберите **один** способ запуска. Для [Docker Compose](#docker-compose-на-vps) нужен Docker на хосте. Для [systemd](#запуск-через-systemd) Python и инструменты сборки устанавливаются на сам VPS. Оба варианта используют один порт и одну базу SQLite, поэтому одновременно их запускать нельзя.
 
 ### 1. Подготовьте сервер и домен
 
-Пример рассчитан на чистую Ubuntu 26.04 LTS. Подключитесь по SSH от имени пользователя с правом `sudo`. Выполняйте команды установки в одной сессии. Для сборки понадобятся [Node.js](https://packages.ubuntu.com/source/resolute/web/nodejs) версии 22.12 или новее, npm и [uv](https://docs.astral.sh/uv/getting-started/installation/). Python 3.12 установит uv.
+Подключитесь к чистому серверу Ubuntu 26.04 LTS по SSH от имени пользователя с правом `sudo`. Создайте A-запись поддомена с публичным IPv4 сервера. Для сайта откройте TCP-порты 80 и 443. В примерах замените `video.example.org` своим доменом, а `192.0.2.10` своим IP.
 
-Создайте A-запись поддомена с публичным IPv4 сервера. Откройте для сайта TCP-порты 80 и 443. Порт 8000 оставьте локальным. В примерах замените `video.example.org` своим доменом, а `192.0.2.10` своим IP.
+Nginx работает на хосте. Он принимает HTTPS-запросы, проверяет пароль и передаёт их приложению на `127.0.0.1:8000`. Порт 8000 оставьте локальным. У всех участников демонстрации общие файлы, история и бюджет.
 
 ```sh
 umask 022
 sudo apt update
-sudo apt install -y git curl ffmpeg fonts-dejavu-core nginx apache2-utils certbot nodejs npm pipx
+sudo apt install -y git curl nginx apache2-utils certbot
+sudo systemctl enable --now nginx
+sudo install -d -m 755 -o "$(id -un)" /opt/brainrot-studio
+git clone https://github.com/AndreyTamplon/brainrot-studio.git /opt/brainrot-studio
+cd /opt/brainrot-studio || exit 1
+```
+
+### 2. Запустите приложение
+
+#### Docker Compose на VPS
+
+Установите [Docker Engine и плагин Compose для Ubuntu](https://docs.docker.com/engine/install/ubuntu/#install-using-the-apt-repository). Выполняйте команды из `/opt/brainrot-studio`.
+
+[Dockerfile](Dockerfile) собирает интерфейс в Node.js 22 и копирует готовые файлы в образ с Python 3.12 и FFmpeg. Один контейнер `studio` обслуживает интерфейс, API и медиа. [Compose](compose.yaml) публикует порт контейнера только на `127.0.0.1:8000` хоста и перезапускает контейнер после перезагрузки VPS, если вы не остановили его вручную.
+
+**Подготовьте данные и соберите образ.** Контейнер работает от UID 1000. Создайте для него каталог `data/`, который Compose подключит как `/app/data`. В нём сохраняются SQLite, загруженные файлы, кэш Whisper и готовые ролики.
+
+```sh
+sudo systemctl enable --now docker
+sudo docker compose version
+test -e .env || install -m 600 .env.example .env
+sudo install -d -o 1000 -g 1000 -m 700 data
+sudo docker compose config --quiet
+sudo docker compose build studio
+```
+
+**Настройки.** Для первого запуска ключ можно оставить пустым. Для генерации задайте `OPENROUTER_API_KEY` в `.env` на VPS. Compose передаёт переменные из файла в контейнер. Если ввести ключ только в интерфейсе, он потеряется при пересоздании контейнера. Если меняете `.env` у работающей студии, дождитесь завершения заданий и выполните `sudo docker compose up -d --force-recreate --wait studio`.
+
+**Медиатека по желанию.** До запуска сервиса выполните `sudo docker compose run --rm studio python scripts/bootstrap_media.py`. Временный контейнер запишет пресеты в тот же каталог данных. Если нужны только свои материалы, пропустите этот шаг.
+
+**Запустите и проверьте контейнер.** Параметр [`--wait`](https://docs.docker.com/reference/cli/docker/compose/up/) позволяет дождаться успешной проверки `/api/health`.
+
+```sh
+sudo docker compose up -d --wait --wait-timeout 180 studio
+sudo docker compose ps
+sudo docker compose exec -T studio test -w /app/data
+sudo test -s data/studio.sqlite
+```
+
+В выводе `ps` ожидайте статус `healthy`. При ошибке посмотрите `sudo docker compose logs --tail=80 studio`. Дальше переходите к [проверке приложения](#3-проверьте-приложение-на-сервере).
+
+<details>
+<summary>Как обновить установку Docker Compose</summary>
+
+Дождитесь завершения активных заданий. Из корня проекта соберите новый образ, затем остановите контейнер, чтобы во время копирования в SQLite не было записей. Архив содержит ключ и пользовательские данные. Храните его вне репозитория в закрытом каталоге.
+
+```sh
+git pull --ff-only &&
+sudo docker compose build studio &&
+sudo install -d -m 700 /var/backups/brainrot-studio &&
+sudo docker compose stop studio &&
+sudo tar -czf "/var/backups/brainrot-studio/$(date -u +%Y%m%dT%H%M%SZ).tar.gz" .env data &&
+sudo docker compose up -d --wait --wait-timeout 180 studio &&
+curl -fsS http://127.0.0.1:8000/api/health
+```
+
+Если архив не удалось создать, верните остановленный контейнер командой `sudo docker compose start studio` и проверьте свободное место перед повторной попыткой.
+
+</details>
+
+#### Запуск через systemd
+
+Этот раздел нужен только для установки без Docker. Установите [Node.js](https://packages.ubuntu.com/source/resolute/web/nodejs) версии 22.12 или новее, npm и [uv](https://docs.astral.sh/uv/getting-started/installation/). Python 3.12 установит uv.
+
+```sh
+sudo apt install -y ffmpeg fonts-dejavu-core nodejs npm pipx
+sudo install -d -m 755 -o "$(id -un)" /opt/brainrot-python
 pipx install uv
 export PATH="$HOME/.local/bin:$PATH"
 uv --version
 node --version
 npm --version
-sudo systemctl enable --now nginx
-sudo install -d -m 755 -o "$(id -un)" /opt/brainrot-studio /opt/brainrot-python
-git clone https://github.com/AndreyTamplon/brainrot-studio.git /opt/brainrot-studio
-cd /opt/brainrot-studio || exit 1
 ```
-
-### 2. Соберите приложение
 
 Установите зависимости по `uv.lock` и `frontend/package-lock.json`. FastAPI подключает `frontend/dist` при старте, поэтому соберите интерфейс до запуска службы.
 
@@ -99,9 +159,7 @@ test -e .env || sudo install -o brainrot-app -g brainrot-app -m 600 .env.example
 sudo -H -u brainrot-app .venv/bin/python -c 'from brainrot.app import app; from pathlib import Path; assert Path("frontend/dist/index.html").read_bytes()'
 ```
 
-**Медиатека по желанию.** Студию можно запустить без пресетов и загрузить свои материалы через интерфейс. Для установки пресетов выполните `sudo -H -u brainrot-app .venv/bin/python scripts/bootstrap_media.py`. Если загрузка фонов возвращает `404`, в [скрипте](scripts/bootstrap_media.py) замените оба вхождения `Srinivasan-78/study-brainrot-generator` на `Srinivasan-78/devshed`, сохранив `GAMEPLAY_COMMIT`. На одном ядре при тайм-ауте перекодирования увеличьте `timeout` для FFmpeg с 600 до 1800 секунд и выберите профиль `veryfast`.
-
-### 3. Запустите FastAPI через systemd
+**Медиатека по желанию.** Студию можно запустить без пресетов и загрузить свои материалы через интерфейс. Для установки пресетов выполните `sudo -H -u brainrot-app .venv/bin/python scripts/bootstrap_media.py`.
 
 Для одной очереди заданий и базы SQLite достаточно одного процесса Uvicorn. Выполните `sudoedit /etc/systemd/system/brainrot-studio.service` и вставьте конфигурацию из блока ниже.
 
@@ -131,15 +189,29 @@ WantedBy=multi-user.target
 
 </details>
 
-Включите автозапуск и проверьте службу. Если первый запрос не прошёл, дождитесь запуска Uvicorn и повторите его. Журнал доступен через `sudo journalctl -u brainrot-studio -n 40 --no-pager`.
+Включите автозапуск службы. Журнал доступен через `sudo journalctl -u brainrot-studio -n 40 --no-pager`.
 
 ```sh
 sudo systemctl daemon-reload
 sudo systemctl enable --now brainrot-studio
+```
+
+### 3. Проверьте приложение на сервере
+
+Для обоих способов запуска команда одна.
+
+```sh
 curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8000/api/health
 ```
 
 Ожидайте `"ok":true` и `"ffmpeg":true`. До добавления ключа OpenRouter значение `"configured":false` нормально. Доступны интерфейс, медиатека, загрузка файлов и история. Для генерации нужны ключ и доступ с VPS к API провайдера.
+
+<details>
+<summary>Если не удалось подготовить пресеты</summary>
+
+Если загрузка фонов возвращает `404`, в [скрипте](scripts/bootstrap_media.py) замените оба вхождения `Srinivasan-78/study-brainrot-generator` на `Srinivasan-78/devshed`, сохранив `GAMEPLAY_COMMIT`. На одном ядре при тайм-ауте перекодирования увеличьте `timeout` для FFmpeg с 600 до 1800 секунд и выберите профиль `veryfast`. При использовании Docker после правок повторите сборку образа и запуск скрипта.
+
+</details>
 
 ### 4. Настройте HTTPS и вход по паролю
 
