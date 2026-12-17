@@ -54,70 +54,178 @@ docker compose up
 
 На Linux каталог `data/` должен быть доступен для записи UID 1000. Локальный сервер и контейнер не должны одновременно использовать одну базу. Ключ для контейнера храните в хостовом `.env`: изменение только через UI контейнера не переживёт его пересоздание.
 
-## Как мы развернули студию на VPS
+## Развёртывание на VPS с нуля
 
-Для демонстрации мы вместе с Codex развернули студию на Ubuntu без Docker. Браузер подключается по HTTPS к Nginx. После проверки пароля Nginx передаёт запросы в FastAPI на `127.0.0.1:8000`. У всех, кто вошёл в студию, общие файлы, история и бюджет.
+Этот вариант подходит для демонстрации проекта на одном сервере Ubuntu. Nginx принимает HTTPS-запросы, проверяет пароль и передаёт их приложению на `127.0.0.1:8000`. FastAPI отдаёт интерфейс, API и медиа. У всех участников демонстрации общие файлы, история и бюджет.
 
-### Сборка и запуск
+### 1. Подготовьте сервер и домен
 
-На сервере установили Python 3.12, uv, Node.js, FFmpeg с ffprobe и Nginx. Из корня проекта установили зависимости по `uv.lock` и `frontend/package-lock.json`, собрали интерфейс и подготовили `.env`.
+Пример рассчитан на чистую Ubuntu 26.04 LTS. Подключитесь по SSH от имени пользователя с правом `sudo`. Выполняйте команды установки в одной сессии. Для сборки понадобятся [Node.js](https://packages.ubuntu.com/source/resolute/web/nodejs) версии 22.12 или новее, npm и [uv](https://docs.astral.sh/uv/getting-started/installation/). Python 3.12 установит uv.
+
+Создайте A-запись поддомена с публичным IPv4 сервера. Откройте для сайта TCP-порты 80 и 443. Порт 8000 оставьте локальным. В примерах замените `video.example.org` своим доменом, а `192.0.2.10` своим IP.
 
 ```sh
-uv sync --frozen --no-dev --python 3.12
+umask 022
+sudo apt update
+sudo apt install -y git curl ffmpeg fonts-dejavu-core nginx apache2-utils certbot nodejs npm pipx
+pipx install uv
+export PATH="$HOME/.local/bin:$PATH"
+uv --version
+node --version
+npm --version
+sudo systemctl enable --now nginx
+sudo install -d -m 755 -o "$(id -un)" /opt/brainrot-studio /opt/brainrot-python
+git clone https://github.com/AndreyTamplon/brainrot-studio.git /opt/brainrot-studio
+cd /opt/brainrot-studio || exit 1
+```
+
+### 2. Соберите приложение
+
+Установите зависимости по `uv.lock` и `frontend/package-lock.json`. FastAPI подключает `frontend/dist` при старте, поэтому соберите интерфейс до запуска службы.
+
+```sh
+export UV_PYTHON_INSTALL_DIR=/opt/brainrot-python
+uv sync --managed-python --frozen --no-dev --python 3.12
 npm --prefix frontend ci
 npm --prefix frontend run build
-test -f .env || install -m 600 .env.example .env
 ```
 
-FastAPI подключает `frontend/dist` при старте, поэтому интерфейс собрали до запуска службы. Пресеты подготовили отдельно через [скрипт загрузки медиа](scripts/bootstrap_media.py). В серверной копии обновили адрес переименованного репозитория с фонами, сохранив тот же коммит. На одноядерном VPS перекодирование не укладывалось в 10 минут. Мы увеличили тайм-аут до 30 минут и выбрали профиль FFmpeg `veryfast`. Для двух фонов на втором сервере объединили совместимые фрагменты без повторного кодирования.
+Создайте отдельного пользователя для службы. Дайте ему доступ на запись к каталогу данных и файлу настроек. Секреты храните только на сервере.
 
-Приложение запустили через systemd от отдельного пользователя. В рабочем каталоге проекта ему разрешили запись в `data/` и `.env` с правами `0700` и `0600` соответственно. Включили автозапуск и перезапуск после сбоя. Для одной очереди заданий и базы SQLite оставили один процесс Uvicorn.
+```sh
+sudo useradd --system --user-group --home-dir "$PWD/data" --no-create-home --shell /usr/sbin/nologin brainrot-app
+sudo install -d -o brainrot-app -g brainrot-app -m 700 data
+test -e .env || sudo install -o brainrot-app -g brainrot-app -m 600 .env.example .env
+sudo -H -u brainrot-app .venv/bin/python -c 'from brainrot.app import app; from pathlib import Path; assert Path("frontend/dist/index.html").read_bytes()'
+```
+
+**Медиатека по желанию.** Студию можно запустить без пресетов и загрузить свои материалы через интерфейс. Для установки пресетов выполните `sudo -H -u brainrot-app .venv/bin/python scripts/bootstrap_media.py`. Если загрузка фонов возвращает `404`, в [скрипте](scripts/bootstrap_media.py) замените оба вхождения `Srinivasan-78/study-brainrot-generator` на `Srinivasan-78/devshed`, сохранив `GAMEPLAY_COMMIT`. На одном ядре при тайм-ауте перекодирования увеличьте `timeout` для FFmpeg с 600 до 1800 секунд и выберите профиль `veryfast`.
+
+### 3. Запустите FastAPI через systemd
+
+Для одной очереди заданий и базы SQLite достаточно одного процесса Uvicorn. Выполните `sudoedit /etc/systemd/system/brainrot-studio.service` и вставьте конфигурацию из блока ниже.
+
+<details>
+<summary>Конфигурация службы</summary>
 
 ```ini
-# Фрагмент секции [Service]
+[Unit]
+Description=Brainrot Studio
+After=network-online.target
+
+[Service]
+User=brainrot-app
 WorkingDirectory=/opt/brainrot-studio
-ExecStart=/opt/brainrot-studio/.venv/bin/uvicorn brainrot.app:app --host 127.0.0.1 --port 8000 --no-access-log --timeout-graceful-shutdown 10
+ExecStart=/opt/brainrot-studio/.venv/bin/uvicorn brainrot.app:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/brainrot-studio/data /opt/brainrot-studio/.env
+
+[Install]
+WantedBy=multi-user.target
 ```
 
-### Nginx и HTTPS
+</details>
 
-- Закрыли весь сайт через Basic Auth, включая `/api/` и `/media/`. Файл хешей паролей хранится вне репозитория. Порт приложения доступен только на сервере.
-- В [FastAPI](brainrot/app.py) разрешены локальные имена хоста. Nginx сначала проверяет внешний `Host` и сверяет переданный `Origin` со списком разрешённых адресов. Только после этого он подставляет `Host: 127.0.0.1:8000` и убирает `Origin` и `Authorization` перед передачей запроса приложению.
-- Отключили буферизацию ответов через `proxy_buffering off`, чтобы события о ходе задания приходили сразу. Для загрузки видео увеличили допустимый размер запроса.
-- Для домена и прямого входа по IP выпустили отдельные сертификаты Let’s Encrypt через Certbot. HTTP перенаправили на HTTPS, оставив доступ к `/.well-known/acme-challenge/` для подтверждения владения адресом. Таймер systemd дважды в сутки проверяет, пора ли продлевать сертификаты. После продления Nginx перечитывает конфигурацию.
-
-### Почему понадобился второй сервер
-
-На первом VPS локальная проверка проходила. Из нескольких сетей соединение зависало даже по IP, а в журнале Nginx запросов не было. Когда SSH оказался недоступен, мы проверили сервер через серийную консоль хостинга. Со второго VPS соединиться с первым тоже не удалось. Поэтому на втором сервере развернули самостоятельную копию той же версии. Данные двух установок не синхронизируются.
-
-В DNS заменили единственную A-запись поддомена. Оба авторитетных DNS-сервера уже возвращали новый IP, но часть провайдеров продолжала отдавать старый. При TTL 86 400 секунд это могло длиться до суток. Пока обновлялись кэши, студию открывали напрямую по HTTPS на новом IP.
-
-После подключения домена при входе по IP браузер стал получать сертификат домена. Для соединений без имени сервера в TLS (SNI) мы назначили блок с IP-сертификатом основным через `listen 443 ssl default_server`. Затем проверили конфигурацию через `nginx -t`, перечитали её и повторили вход по обоим адресам.
-
-### Как проверяли результат
-
-На VPS проверили службу и доступность FFmpeg. Пробное продление обоих сертификатов прошло успешно.
+Включите автозапуск и проверьте службу. Если первый запрос не прошёл, дождитесь запуска Uvicorn и повторите его. Журнал доступен через `sudo journalctl -u brainrot-studio -n 40 --no-pager`.
 
 ```sh
-systemctl is-active brainrot-studio nginx studio-cert.timer
-curl -fsS http://127.0.0.1:8000/api/health
-/opt/brainrot-certbot/bin/certbot renew --dry-run
+sudo systemctl daemon-reload
+sudo systemctl enable --now brainrot-studio
+curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8000/api/health
 ```
 
-С другого компьютера сравнили обычный DNS-ответ и подключение к новому IP с сохранением имени домена и проверкой сертификата. В примере замените тестовые адреса своими. Логин и пароль вводятся по запросу.
+Ожидайте `"ok":true` и `"ffmpeg":true`. До добавления ключа OpenRouter значение `"configured":false` нормально. Доступны интерфейс, медиатека, загрузка файлов и история. Для генерации нужны ключ и доступ с VPS к API провайдера.
+
+### 4. Настройте HTTPS и вход по паролю
+
+Когда домен указывает на VPS, получите сертификат Let’s Encrypt через [Certbot](https://eff-certbot.readthedocs.io/en/stable/using.html#webroot). Для проверки домена используйте каталог стартовой страницы Nginx `/var/www/html`. Задайте отдельные логин и пароль для сайта. Команда `htpasswd` запросит пароль интерактивно.
 
 ```sh
-domain=video.example.org
-ip=192.0.2.10
-dig +short "$domain" A
-curl -sSI "https://$ip/"
-curl -sSI --resolve "$domain:443:$ip" "https://$domain/"
-printf 'Логин сайта> '
+sudo certbot certonly --webroot -w /var/www/html -d video.example.org --deploy-hook "systemctl reload nginx"
+printf 'Логин для сайта> '
 read -r login
-curl -fsS --resolve "$domain:443:$ip" -u "$login" "https://$domain/api/health"
+sudo test -e /etc/nginx/brainrot.htpasswd || sudo install -m 640 -g www-data /dev/null /etc/nginx/brainrot.htpasswd
+sudo htpasswd -B /etc/nginx/brainrot.htpasswd "$login"
 ```
 
-Без пароля оба адреса вернули `401` и запрос авторизации. После входа интерфейс и каталог вернули `200`, а запрос фрагмента видео — `206`. Без ключа OpenRouter доступны интерфейс, медиатека, загрузка файлов и история. При проверке с нового VPS OpenRouter вернул `403` на запрос списка моделей. Платную генерацию мы не запускали.
+Выполните `sudoedit /etc/nginx/conf.d/brainrot-studio.conf`. Вставьте конфигурацию ниже и замените домен во всём примере, включая пути к сертификату. Basic Auth защищает интерфейс, `/api/` и `/media/`.
+
+<details>
+<summary>Конфигурация Nginx для одного домена</summary>
+
+```nginx
+map $http_origin $brainrot_origin_allowed {
+    default 0;
+    "" 1;
+    "https://video.example.org" 1;
+}
+
+server {
+    listen 80;
+    server_name video.example.org;
+    location ^~ /.well-known/acme-challenge/ { root /var/www/html; }
+    location / { return 301 https://video.example.org$request_uri; }
+}
+
+server {
+    listen 443 ssl;
+    server_name video.example.org;
+    ssl_certificate /etc/letsencrypt/live/video.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/video.example.org/privkey.pem;
+    if ($host != video.example.org) { return 404; }
+    if ($brainrot_origin_allowed = 0) { return 403; }
+
+    auth_basic "Brainrot Studio";
+    auth_basic_user_file /etc/nginx/brainrot.htpasswd;
+    client_max_body_size 250m;
+    add_header Cache-Control "private, no-store" always;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host 127.0.0.1:8000;
+        proxy_set_header Origin "";
+        proxy_set_header Authorization "";
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 600s;
+    }
+}
+```
+
+</details>
+
+[Приложение](brainrot/app.py) рассчитано на локальные запросы. Поэтому Nginx проверяет внешний `Host` и переданный браузером `Origin` до того, как подставить локальный `Host` и убрать `Origin`. Заголовок `Authorization` с паролем сайта остаётся в Nginx. Отключение буферизации позволяет видеть ход задания сразу.
+
+```sh
+sudo nginx -t && sudo systemctl reload nginx
+sudo systemctl enable --now certbot.timer
+sudo certbot renew --dry-run
+```
+
+### 5. Проверьте доступ с другого компьютера
+
+```sh
+dig +short video.example.org A
+curl -sSI https://video.example.org/
+curl -sSI --resolve video.example.org:443:192.0.2.10 https://video.example.org/
+```
+
+Оба HTTPS-запроса без пароля должны вернуть `401` и заголовок `WWW-Authenticate`. Откройте сайт в браузере, войдите и проверьте, что загружаются интерфейс и каталог, а при наличии фона воспроизводится видео.
+
+**Что учесть при проверке**
+
+- Если работает только запрос с `--resolve`, сравните ответ DNS с IP сервера. Провайдер может хранить предыдущую запись до истечения её TTL. Команда с `--resolve` проверяет HTTPS для домена на указанном IP без изменения системного DNS.
+- Для входа напрямую по `https://IP/` нужен отдельный сертификат на IP. Если поддерживаете оба адреса, назначьте блок с IP-сертификатом основным через `listen 443 ssl default_server` для соединений без SNI и добавьте HTTPS-адрес IP в список разрешённых источников.
+- Если локальный `/api/health` отвечает, а внешние запросы зависают, проверьте порты 80 и 443 в панели хостинга и журналы Nginx. Повторите проверку из другой сети. Успешный ответ приложения сам по себе не подтверждает доступ к платным моделям.
 
 ## Проверки
 
