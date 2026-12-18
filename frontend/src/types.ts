@@ -70,18 +70,38 @@ export type Job = {
     };
     frames?: { path: string; time: number }[];
     review?: { passed: boolean; summary: string; issues: string[] };
-    audio_review?: { passed: boolean; summary: string; issues: { time: number; description: string }[] };
+    audio_review?: {
+      passed: boolean;
+      summary: string;
+      issues: { time: number; description: string }[];
+    };
     technical?: { duration: number; width: number; height: number };
     quality?: {
       passed: boolean;
       issues: string[];
       background_loops: number;
-      video: { frames: number; fps: number; black_frames: number; longest_freeze: number; caption_checks: number };
-      speech: { word_offset_p95: number; peak_dbfs: number; similarity: number };
+      video: {
+        frames: number;
+        fps: number;
+        black_frames: number;
+        longest_freeze: number;
+        caption_checks: number;
+      };
+      speech: {
+        word_offset_p95: number;
+        peak_dbfs: number;
+        similarity: number;
+      };
     };
     visuals?: Record<
       string,
-      { path: string; source: string; license: string; title: string; artist?: string } | null
+      {
+        path: string;
+        source: string;
+        license: string;
+        title: string;
+        artist?: string;
+      } | null
     >;
     final?: string;
     audio_duration?: number;
@@ -94,5 +114,32 @@ export type Settings = {
   models: Record<string, string>;
   usage: Usage;
   max_run_budget: number;
+  max_total_budget: number;
+  personal_budget: number;
 };
-export type JobSummary = Omit<Job, "artifacts" | "events" | "usage"> & { title: string };
+export type JobSummary = Omit<Job, "artifacts" | "events" | "usage"> & {
+  title: string;
+};
+export type Author = { id: string; name: string; email: string };
+export type Brief = Omit<Job["request"], "budget">;
+export type Draft = Brief & { id: string; updated: number };
+export type Stats = {
+  days: number;
+  total: number;
+  completed: number;
+  ready: number;
+  failed: number;
+  needs_review: number;
+  active: number;
+  cancelled: number;
+  spent: number;
+  held: number;
+  calls: number;
+  tokens: number;
+  retries: number;
+  success_rate: number | null;
+  cost_per_ready: number | null;
+  avg_seconds: number | null;
+  p95_seconds: number | null;
+  avg_tokens: number | null;
+};

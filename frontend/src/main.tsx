@@ -2,24 +2,27 @@ import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowRight,
+  Clapperboard,
   AudioLines,
+  Subtitles,
+  ImagePlus,
+  CheckCheck,
+  Images,
+  ChevronDown,
+  ArrowLeft,
+  LogOut,
   Check,
   CheckCircle2,
   Circle,
-  Clapperboard,
   Download,
   ExternalLink,
   Film,
-  ImagePlus,
   Loader2,
   MessageSquare,
   Plus,
   RefreshCw,
-  Settings2,
   SlidersHorizontal,
   Square,
-  Subtitles,
-  Upload,
   Users,
   WandSparkles,
   X,
@@ -33,9 +36,21 @@ import type {
   Settings,
   Speaker,
 } from "./types";
+import { Session } from "./Session";
+import {
+  Workspace,
+  History,
+  Gallery,
+  Statistics,
+  type Page,
+} from "./Workspace";
+import type { Author, Draft, Brief } from "./types";
 import "./style.css";
+import "./studio.css";
 import { api, isTransientError, post } from "./api";
 const money = (n = 0) => "$" + n.toFixed(3);
+const available = ({ usage }: Settings) =>
+  Math.max(0, usage.limit - usage.spent - usage.held);
 const labels: Record<string, string> = {
   queued: "В очереди",
   running: "В работе",
@@ -80,15 +95,26 @@ const media = (path: string) => "/media/" + path;
 const playbackMetrics = (event: React.SyntheticEvent<HTMLVideoElement>) => {
   const video = event.currentTarget;
   const quality = video.getVideoPlaybackQuality?.();
-  if (quality) video.dataset.playbackQuality = JSON.stringify({
-    total: quality.totalVideoFrames,
-    dropped: quality.droppedVideoFrames,
-    corrupted: quality.corruptedVideoFrames,
-    time: video.currentTime,
-  });
+  if (quality)
+    video.dataset.playbackQuality = JSON.stringify({
+      total: quality.totalVideoFrames,
+      dropped: quality.droppedVideoFrames,
+      corrupted: quality.corruptedVideoFrames,
+      time: video.currentTime,
+    });
 };
 
-function App() {
+function App({ user, logout }: { user: Author; logout: () => void }) {
+  const [page, setPage] = useState<Page>(() => {
+    if (new URLSearchParams(location.search).has("job")) return "job";
+    const p = location.hash.slice(1);
+    return ["jobs", "media", "stats", "account"].includes(p)
+      ? (p as Page)
+      : "new";
+  });
+  const [drafts, setDrafts] = useState<Draft[]>([]);
+  const [draftId, setDraftId] = useState("");
+  const [more, setMore] = useState(false);
   const [catalog, setCatalog] = useState<Catalog>({
     backgrounds: [],
     speakers: [],
@@ -107,13 +133,15 @@ function App() {
   const [language, setLanguage] = useState("ru");
   const [duration, setDuration] = useState(30);
   useEffect(() => {
-    setSpeakers(old => old.filter(id => {
-      const speaker = catalog.speakers.find(s => s.id === id);
-      return !speaker?.languages || speaker.languages.includes(language);
-    }));
+    setSpeakers((old) =>
+      old.filter((id) => {
+        const speaker = catalog.speakers.find((s) => s.id === id);
+        return !speaker?.languages || speaker.languages.includes(language);
+      }),
+    );
   }, [language, catalog.speakers]);
   const [tab, setTab] = useState("video");
-  const [modal, setModal] = useState<"settings" | "speaker" | null>(null);
+  const [modal, setModal] = useState<"speaker" | null>(null);
   const [error, setError] = useState("");
   const [connectionError, setConnectionError] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -123,12 +151,14 @@ function App() {
   const bottomRef = useRef<HTMLDivElement>(null);
   const refresh = async () => {
     try {
-      const [c, s, j] = await Promise.all([
+      const [c, s, j, d] = await Promise.all([
         api<Catalog>("/catalog"),
         api<Settings>("/settings"),
         api<JobSummary[]>("/jobs?summary=true"),
+        api<Draft[]>("/drafts"),
       ]);
       setCatalog(c);
+      setDrafts(d);
       setSettings(s);
       setJobs(j);
       setConnectionError(false);
@@ -142,8 +172,15 @@ function App() {
     refresh()
       .then((c) => {
         if (!selected) {
-          setBackground(c.backgrounds.find((b: Background) => !b.retired)?.id || "");
-          setSpeakers(c.speakers[0] ? [c.speakers[0].id] : []);
+          setBackground(
+            c.backgrounds.find((b: Background) => !b.retired)?.id || "",
+          );
+          setSpeakers(
+            c.speakers
+              .filter((s) => !s.languages || s.languages.includes("ru"))
+              .slice(0, 2)
+              .map((s) => s.id),
+          );
         }
       })
       .catch(() => {})
@@ -170,7 +207,7 @@ function App() {
     let disposed = false;
     let initialized = false;
     const load = () =>
-      api<Job>("/jobs/" + selected)
+      api<Job>("/jobs/" + encodeURIComponent(selected))
         .then((j) => {
           if (!disposed) {
             setJob(j);
@@ -188,7 +225,9 @@ function App() {
           }
         });
     load();
-    const stream = new EventSource("/api/jobs/" + selected + "/events");
+    const stream = new EventSource(
+      "/api/jobs/" + encodeURIComponent(selected) + "/events",
+    );
     stream.onmessage = () => {
       load();
     };
@@ -233,6 +272,7 @@ function App() {
         duration,
         budget: settings?.max_run_budget || 1.5,
       });
+      setPage("job");
       setSelected(j.id);
       setJob(j);
       setTab("agents");
@@ -246,6 +286,7 @@ function App() {
         subtitles,
         background_id: background || undefined,
       });
+      setPage("job");
       setSelected(j.id);
       setRevision("");
       setTab("agents");
@@ -269,6 +310,7 @@ function App() {
   const chooseJob = (j: JobSummary) => {
     window.scrollTo(0, 0);
     setError("");
+    setPage("job");
     setSelected(j.id);
     setJob(null);
     setBackground(j.request.background_id);
@@ -281,14 +323,18 @@ function App() {
     window.scrollTo(0, 0);
     setSelected(null);
     setJob(null);
+    setDraftId("");
+    setMore(false);
     setTopic("");
     setInstructions("");
     setRevision("");
     setLanguage("ru");
     setDuration(30);
     setSubtitles(true);
-    setBackground(catalog.backgrounds.find(b => !b.retired)?.id || "");
-    const narrator = catalog.speakers.find(s => !s.languages || s.languages.includes("ru"));
+    setBackground(catalog.backgrounds.find((b) => !b.retired)?.id || "");
+    const narrator = catalog.speakers.find(
+      (s) => !s.languages || s.languages.includes("ru"),
+    );
     setSpeakers(narrator ? [narrator.id] : []);
     setError("");
     setTab("video");
@@ -305,386 +351,449 @@ function App() {
       });
       await refresh();
       setBackground(result.id);
+      go("new");
     });
 
+  const go = (next: Page) => {
+    if (next !== "job") {
+      if (selected) newProject();
+      setSelected(null);
+      setJob(null);
+    }
+    setError("");
+    setPage(next);
+    window.scrollTo(0, 0);
+  };
+  useEffect(() => {
+    const url = new URL(location.href);
+    url.hash = page === "new" || page === "job" ? "" : page;
+    history.replaceState(null, "", url);
+  }, [page]);
+  useEffect(() => {
+    if (!modal) return;
+    const close = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setModal(null);
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [modal]);
+  function pick(id: string) {
+    const target = catalog.backgrounds.find((b) => b.id === id);
+    setBackground(id);
+    if (target?.duration && target.duration < duration)
+      setDuration(
+        [90, 60, 45, 30, 15].find((d) => d <= target.duration!) || 15,
+      );
+    go("new");
+  }
+  function editDraft(d: Draft) {
+    go("new");
+    setDraftId(d.id);
+    setTopic(d.topic);
+    setInstructions(d.instructions);
+    setBackground(d.background_id);
+    setSpeakers(d.speaker_ids);
+    setDuration(d.duration);
+    setSubtitles(d.subtitles);
+    setLanguage(d.language);
+    setMore(!!d.instructions);
+  }
+  const saveDraft = () =>
+    run(async () => {
+      const draft: Brief = {
+        topic: topic.trim(),
+        instructions,
+        background_id: background,
+        speaker_ids: speakers,
+        language,
+        duration,
+        subtitles,
+      };
+      const result = draftId
+        ? await api<Draft>("/drafts/" + draftId, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(draft),
+          })
+        : await post<Draft>("/drafts", draft);
+      setDraftId(result.id);
+      setDrafts((old) => [result, ...old.filter((d) => d.id !== result.id)]);
+      go("jobs");
+    });
+  const removeDraft = (d: Draft) =>
+    run(async () => {
+      await api("/drafts/" + d.id, { method: "DELETE" });
+      if (d.id === draftId) newProject();
+      setDrafts((old) => old.filter((x) => x.id !== d.id));
+    });
+  const ready =
+    !!settings?.has_key &&
+    available(settings) > 0 &&
+    !busy &&
+    topic.trim().length >= 3 &&
+    !!backgroundObj &&
+    !backgroundObj.retired &&
+    !!speakers.length &&
+    activeSpeakers.length === speakers.length;
+  const showUpload = () => uploadRef.current?.click();
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <a
-          className="brand"
-          href="/"
-          onClick={(e) => {
-            e.preventDefault();
-            newProject();
-          }}
-        >
-          <span className="brand-icon">
-            <Clapperboard size={22} />
-          </span>
-          <strong>
-            Brainrot<span> Studio</span>
-          </strong>
-        </a>
-        <span className="local-label">
-          <i /> LOCAL WORKSPACE
-        </span>
-        <div className="top-actions">
-          <span className="budget" title={settings ? `Расходы: ${money(settings.usage.spent)}; резерв: ${money(settings.usage.held)}` : "Расходы и резерв"}>
-            {settings ? money(settings.usage.spent + settings.usage.held) : "…"} <span>/ {settings ? `$${settings.usage.limit}` : "…"}</span>
-          </span>
-          <button
-            className="icon-button"
-            title="Настройки"
-            aria-label="Настройки"
-            onClick={() => setModal("settings")}
-          >
-            <Settings2 size={19} />
-          </button>
-        </div>
-      </header>
-      <aside className="sidebar">
-        <button
-          className="new-button"
-          disabled={!loaded}
-          onClick={newProject}
-        >
-          <Plus size={18} /> Новый ролик
-        </button>
-        <div className="sidebar-label">
-          ПРОЕКТЫ <span>{jobs.length}</span>
-        </div>
-        <nav>
-          {jobs.map((j) => (
-            <button
-              key={j.id}
-              className={"job-nav " + (selected === j.id ? "active" : "")}
-              onClick={() => chooseJob(j)}
-            >
-              <span className={"status-dot " + j.status} />
-              <span>
-                <b>{j.title}</b>
-                <small>
-                  {new Date(j.created * 1000).toLocaleDateString("ru", {
-                    day: "numeric",
-                    month: "short",
-                  })}{" "}
-                  {new Date(j.created * 1000).toLocaleTimeString("ru", {hour: "2-digit", minute: "2-digit"})}{" "}
-                  · {labels[j.status]}
-                </small>
-              </span>
+    <Workspace
+      page={page}
+      go={go}
+      connected={!!settings?.has_key}
+      user={user}
+      logout={logout}
+    >
+      <input
+        hidden
+        ref={uploadRef}
+        type="file"
+        accept=".mp4,.mov,.webm"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) void uploadBackground(file);
+        }}
+      />
+      {(error || connectionError) && (
+        <div className="error-banner" role="alert">
+          {error || "Нет связи со студией. Повторяем подключение…"}
+          {error && (
+            <button aria-label="Закрыть" onClick={() => setError("")}>
+              <X size={15} />
             </button>
-          ))}
-        </nav>
-        {loaded && !jobs.length && (
-          <div className="empty-history">
-            <Film size={22} />
-            <span>Пока нет роликов</span>
-          </div>
-        )}
-        <div className="sidebar-bottom">
-          <span className="engine-dot" /> MiMo · Google ADK
-          <small>Pro + Flash</small>
-        </div>
-      </aside>
-      <main>
-        <div className="mobile-projects">
-          <select
-            aria-label="Проекты"
-            disabled={!loaded}
-            value={selected || ""}
-            onChange={(e) => {
-              const next = jobs.find((j) => j.id === e.target.value);
-              if (next) chooseJob(next);
-              else newProject();
-            }}
-          >
-            <option value="">Новый ролик</option>
-            {jobs.map((j) => (
-              <option key={j.id} value={j.id}>
-                {j.title}
-              </option>
-            ))}
-          </select>
-          <button
-            className="icon-button"
-            aria-label="Новый ролик"
-            title="Новый ролик"
-            disabled={!loaded}
-            onClick={newProject}
-          >
-            <Plus size={20} />
-          </button>
-        </div>
-        <div className="page-heading">
-          <div>
-            <div className="eyebrow">
-              СТУДИЯ / {job ? "ПРОЕКТ" : "СОЗДАНИЕ"}
-            </div>
-            <h1>
-              {!loaded || (selected && job?.id !== selected)
-                ? "Загрузка проекта"
-                : job
-                ? job.artifacts.script?.title || job.request.topic
-                : "Новый ролик"}
-            </h1>
-          </div>
-          {job && (
-            <span className={"status-badge " + job.status}>
-              {running && <Loader2 size={14} className="spin" />}
-              {labels[job.status]}
-            </span>
           )}
         </div>
-        {(error || connectionError) && (
-          <div className="error-banner" role="alert">
-            {error || "Нет связи со студией. Переподключение…"}
-            <button
-              className="icon-button"
-              aria-label="Закрыть ошибку"
-              onClick={() => setError("")}
-            >
-              <X size={16} />
+      )}
+      {!loaded ? (
+        <div className="center">
+          <Loader2 className="spin" />
+          Загрузка студии
+        </div>
+      ) : page === "jobs" ? (
+        <History
+          drafts={drafts}
+          jobs={jobs}
+          labels={labels}
+          edit={editDraft}
+          remove={removeDraft}
+          choose={chooseJob}
+          busy={busy}
+          start={() => {
+            newProject();
+            go("new");
+          }}
+        />
+      ) : page === "stats" ? (
+        <Statistics jobs={jobs} choose={chooseJob} />
+      ) : page === "media" ? (
+        <>
+          <Gallery
+            catalog={catalog}
+            background={background}
+            select={pick}
+            language={language}
+            speakers={speakers}
+            toggle={toggleSpeaker}
+            add={() => setModal("speaker")}
+            upload={showUpload}
+            busy={busy}
+          />
+          <div className="formfoot between">
+            <small>Выбрано рассказчиков · {speakers.length} из 3</small>
+            <button className="primary" onClick={() => go("new")}>
+              В студию <ArrowRight size={17} />
             </button>
           </div>
-        )}
-        {!settings?.has_key && settings && (
-          <div className="notice">
-            <span>OpenRouter не подключён</span>
-            <button onClick={() => setModal("settings")}>
-              Добавить ключ <ArrowRight size={14} />
+        </>
+      ) : page === "account" ? (
+        <>
+          <h1>Настройки</h1>
+          <div className="card between profile">
+            <div>
+              <h2>{user.name || "Мой аккаунт"}</h2>
+              <p className="muted">{user.email} · Keycloak</p>
+            </div>
+            <button className="ctl" onClick={logout}>
+              <LogOut size={15} />
+              Выйти из аккаунта
             </button>
           </div>
-        )}
-        {!loaded || (selected && job?.id !== selected) ? (
-          <div className="loading-project" role="status"><Loader2 size={24} className="spin" /></div>
-        ) : !job ? (
-          <div className="studio-grid">
-            <section className="configuration">
-              <label className="field-title" htmlFor="topic">
-                <span className="step-number">01</span> Тема ролика
-              </label>
-              <textarea
-                id="topic"
-                className="topic-input"
-                placeholder="Почему нейросети галлюцинируют?"
-                value={topic}
-                maxLength={800}
-                onChange={(e) => setTopic(e.target.value)}
-                rows={3}
-              />
-              <div className="inline-fields">
-                <label>
-                  Длительность
-                  <select
-                    aria-label="Длительность"
-                    value={duration}
-                    onChange={(e) => setDuration(+e.target.value)}
-                  >
-                    {[15, 30, 45, 60, 90].map((v) => (
-                      <option key={v} value={v}>
-                        {v} секунд
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  Язык
-                  <select
-                    aria-label="Язык"
-                    value={language}
-                    onChange={(e) => setLanguage(e.target.value)}
-                  >
-                    <option value="ru">Русский</option>
-                    <option value="en">English</option>
-                  </select>
-                </label>
-              </div>
-              <div className="section-title">
-                <h2>
-                  <span className="step-number">02</span> Фон
-                </h2>
-                <button
-                  className="text-button"
-                  onClick={() => uploadRef.current?.click()}
-                  disabled={busy}
-                >
-                  <Upload size={14} /> Загрузить
-                </button>
-                <input
-                  hidden
-                  ref={uploadRef}
-                  type="file"
-                  accept="video/mp4,video/quicktime,video/webm"
-                  onChange={(e) =>
-                    e.target.files?.[0] && uploadBackground(e.target.files[0])
-                  }
-                />
-              </div>
-              <div className="background-grid">
-                {catalog.backgrounds.filter(b => !b.retired).map((b) => (
-                  <button
-                    aria-pressed={background === b.id}
-                    className={
-                      "background-option " +
-                      (background === b.id ? "selected" : "")
-                    }
-                    key={b.id}
-                    onClick={() => {
-                      setBackground(b.id);
-                      if (b.duration && duration > b.duration) {
-                        setDuration([90, 60, 45, 30, 15].find(v => v <= b.duration!) || 15);
-                      }
-                    }}
-                  >
-                    <img src={b.thumbnail} alt={b.name} />
-                    <span>{b.name}{b.duration ? <span className="background-duration"> · {Math.floor(b.duration)} с</span> : null}</span>
-                    {background === b.id && (
-                      <span className="selection-check">
-                        <Check size={12} />
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-              {!catalog.backgrounds.some(b => !b.retired) && (
-                <button
-                  className="upload-empty"
-                  onClick={() => uploadRef.current?.click()}
-                >
-                  <Upload size={23} /> Загрузить геймплей
+          <section className="card preferences">
+            <h2>Личный ключ OpenRouter</h2>
+            <p className="muted">
+              Ключ нужен для генерации. Черновики и медиатека доступны без него.
+              Подойдёт ключ с лимитом до $10 без периодического сброса.
+            </p>
+            <SettingsForm
+              settings={settings}
+              done={async () => {
+                await refresh();
+              }}
+            />
+          </section>
+          {settings && (
+            <BudgetForm
+              settings={settings}
+              done={async () => {
+                await refresh();
+              }}
+            />
+          )}
+          <button className="line back" onClick={() => go("new")}>
+            <ArrowLeft size={16} />
+            Вернуться в студию
+          </button>
+        </>
+      ) : page === "new" ? (
+        <div className="cols">
+          <section className="form">
+            <div className="between title-row">
+              <h1>{draftId ? "Черновик" : "Новый ролик"}</h1>
+              {draftId && (
+                <button className="line" onClick={newProject}>
+                  <Plus size={16} />
+                  Новый ролик
                 </button>
               )}
-              <div className="section-title">
-                <h2>
-                  <span className="step-number">03</span> Рассказчики{" "}
-                  <span className="muted-count">{speakers.length}/3</span>
-                </h2>
+            </div>
+            <label className="label" htmlFor="topic">
+              Тема
+            </label>
+            <textarea
+              className="field"
+              rows={2}
+              placeholder="Как космонавты спасли станцию «Салют-7»?"
+              id="topic"
+              maxLength={800}
+              value={topic}
+              onChange={(e) => setTopic(e.target.value)}
+            />
+            <div className="row controls">
+              <select
+                className="ctl"
+                aria-label="Длительность"
+                value={duration}
+                onChange={(e) => setDuration(Number(e.target.value))}
+              >
+                {[15, 30, 45, 60, 90].map((t) => (
+                  <option
+                    key={t}
+                    value={t}
+                    disabled={
+                      !!backgroundObj?.duration && backgroundObj.duration < t
+                    }
+                  >
+                    {t} секунд
+                  </option>
+                ))}
+              </select>
+              <select
+                className="ctl"
+                aria-label="Язык"
+                value={language}
+                onChange={(e) => setLanguage(e.target.value)}
+              >
+                <option value="ru">Русский</option>
+                <option value="en">English</option>
+              </select>
+              <div className="spacer" />
+              <button
+                role="switch"
+                aria-checked={subtitles}
+                onClick={() => setSubtitles(!subtitles)}
+              >
+                Субтитры
+                <span className={"switch" + (subtitles ? "" : " off")} />
+              </button>
+            </div>
+            <div className="between label">
+              Фон
+              <button className="line" onClick={() => go("media")}>
+                <Images size={15} />
+                Медиатека
+              </button>
+            </div>
+            {backgroundObj ? (
+              <button className="story" onClick={() => go("media")}>
+                <img src={backgroundObj.thumbnail} alt="" />
+                <span className="spacer">
+                  <b>{backgroundObj.name}</b>
+                  <small>
+                    {backgroundObj.duration
+                      ? Math.floor(backgroundObj.duration / 60) +
+                        " мин " +
+                        Math.floor(backgroundObj.duration % 60) +
+                        " с"
+                      : "Выбрать другой фон"}
+                  </small>
+                </span>
+                <ChevronDown size={18} />
+              </button>
+            ) : (
+              <button
+                className="field"
+                onClick={
+                  catalog.backgrounds.length ? () => go("media") : showUpload
+                }
+              >
+                {catalog.backgrounds.length ? "Выбрать фон" : "Загрузить фон"}
+              </button>
+            )}
+            <div className="between label">
+              Рассказчики
+              <div className="row">
+                <small>{speakers.length} из 3</small>
                 <button
-                  className="text-button"
+                  className="line"
                   onClick={() => setModal("speaker")}
+                  aria-label="Добавить рассказчика"
                 >
-                  <Plus size={14} /> Добавить
+                  <Plus size={17} />
                 </button>
               </div>
-              <div className="speaker-grid">
-                {catalog.speakers.map((s) => (
-                  <button
-                    aria-pressed={speakers.includes(s.id)}
-                    key={s.id}
-                    className={
-                      "speaker-option " +
-                      (speakers.includes(s.id) ? "selected" : "")
-                    }
-                  onClick={() => toggleSpeaker(s.id)}
-                  disabled={!!s.languages && !s.languages.includes(language)}
-                  title={`${s.personality}${s.languages?.length === 1 ? ' · English' : ''}`}
-                  >
-                    <div>
-                      {s.portrait ? (
-                        <img src={media(s.portrait)} alt="" />
-                      ) : (
-                        <Users size={35} />
-                      )}
-                    </div>
-                  <span>{s.name}{s.languages?.length === 1 ? ' · EN' : ''}</span>
-                    {speakers.includes(s.id) && (
-                      <span className="selection-check">
-                        <Check size={12} />
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-              <div className="voice-previews">
-                {catalog.speakers.filter(s => speakers.includes(s.id) && s.voice_previews?.[language]).map(s => (
-                  <label key={`${s.id}-${language}`}>
-                    <span>{s.name} · {language.toUpperCase()}</span>
-                    <audio controls preload="metadata" src={media(s.voice_previews![language])}
-                      aria-label={`Образец голоса: ${s.name}`} />
-                  </label>
-                ))}
-              </div>
-              <div className="format-row">
-                <span>
-                  <Users size={16} />
-                  {speakers.length > 1 ? "Диалог" : "Монолог"}
-                </span>
-                <label className="toggle-label">
-                  <Subtitles size={17} /> Субтитры
-                  <input
-                    type="checkbox"
-                    checked={subtitles}
-                    onChange={(e) => setSubtitles(e.target.checked)}
-                  />
-                  <span className="switch" />
-                </label>
-              </div>
-              <label htmlFor="instructions" className="field-title small">
-                <SlidersHorizontal size={16} /> Пожелания{" "}
-                <span className="optional">необязательно</span>
-              </label>
-              <textarea
-                id="instructions"
-                value={instructions}
-                onChange={(e) => setInstructions(e.target.value)}
-                maxLength={2500}
-                placeholder="Тон, сюжет, обязательные факты…"
-                rows={3}
-              />
-              <div className="create-row">
-                <span>
-                  Лимит ролика <b>{money(settings?.max_run_budget || 1.5)}</b>
-                </span>
+            </div>
+            <div className="faces">
+              {catalog.speakers.map((s) => (
                 <button
-                  className="primary"
+                  key={s.id}
+                  aria-pressed={speakers.includes(s.id)}
+                  title={s.personality}
                   disabled={
-                    busy ||
-                    topic.trim().length < 3 ||
-                    !background ||
-                    !speakers.length ||
-                    !settings?.has_key
+                    (!!s.languages && !s.languages.includes(language)) ||
+                    (speakers.length >= 3 && !speakers.includes(s.id))
                   }
-                  onClick={create}
+                  className={
+                    "face" + (speakers.includes(s.id) ? " selected" : "")
+                  }
+                  onClick={() => toggleSpeaker(s.id)}
                 >
-                  {busy ? (
-                    <Loader2 className="spin" size={17} />
+                  {s.portrait ? (
+                    <img src={media(s.portrait)} alt="" />
                   ) : (
-                    <WandSparkles size={17} />
-                  )}{" "}
+                    <Users size={24} />
+                  )}
+                  <span>
+                    {s.name}
+                    {s.languages?.length === 1
+                      ? " · " + s.languages[0].toUpperCase()
+                      : ""}
+                  </span>
+                  {speakers.includes(s.id) && <Check size={14} />}
+                </button>
+              ))}
+              {!catalog.speakers.length && (
+                <button className="field" onClick={() => setModal("speaker")}>
+                  <Plus size={16} />
+                  Добавить рассказчика
+                </button>
+              )}
+            </div>
+            {activeSpeakers
+              .filter((s) => s.voice_previews?.[language])
+              .map((s) => (
+                <div key={s.id} className="row voice">
+                  <small>{s.name}</small>
+                  <audio
+                    controls
+                    preload="none"
+                    src={media(s.voice_previews![language])}
+                    aria-label={"Голос " + s.name}
+                  />
+                </div>
+              ))}
+            <button
+              className="more"
+              aria-expanded={more}
+              onClick={() => setMore(!more)}
+            >
+              <SlidersHorizontal size={16} />
+              Пожелания к сценарию
+              <ChevronDown size={15} />
+            </button>
+            {more && (
+              <textarea
+                className="field"
+                aria-label="Пожелания к сценарию"
+                rows={3}
+                value={instructions}
+                maxLength={2500}
+                onChange={(e) => setInstructions(e.target.value)}
+                placeholder="Тон, сюжет, обязательные факты…"
+              />
+            )}
+            <div className="between formfoot">
+              <button
+                disabled={busy || !topic.trim()}
+                onClick={saveDraft}
+                title={
+                  topic.trim()
+                    ? "Сохранить без генерации"
+                    : "Сначала укажите тему"
+                }
+              >
+                <CheckCheck size={17} />
+                {draftId ? "Сохранить" : "В черновики"}
+              </button>
+              {settings?.has_key && available(settings) <= 0 ? (
+                <button className="primary" onClick={() => go("account")}>
+                  Настроить бюджет <ArrowRight size={17} />
+                </button>
+              ) : settings?.has_key ? (
+                <button className="primary" disabled={!ready} onClick={create}>
+                  {busy ? (
+                    <Loader2 size={16} className="spin" />
+                  ) : (
+                    <WandSparkles size={16} />
+                  )}
                   Создать ролик
                 </button>
-              </div>
-            </section>
-            <section className="preview-section">
-              <div className="preview-heading">
-                <h2>Предпросмотр</h2>
-                <span>9:16 · 1080p</span>
-              </div>
-              <Preview
-                background={backgroundObj}
-                speakers={activeSpeakers}
-                subtitles={subtitles}
-                topic={topic}
-                duration={duration}
-              />
-              <div className="preview-footer">
-                <span>
-                  <AudioLines size={15} />{" "}
-                  {speakers.length > 1 ? "Несколько голосов" : "Один голос"}
-                </span>
-                <span>{duration} сек</span>
-              </div>
-              <div className="model-strip">
-                <span>
-                  Продюсер / сценарист <b>MiMo Pro</b>
-                </span>
-                <span>
-                  Исследование / визуал <b>MiMo Flash</b>
-                </span>
-              </div>
-            </section>
+              ) : (
+                <button className="primary" onClick={() => go("account")}>
+                  Подключить ключ
+                  <ArrowRight size={17} />
+                </button>
+              )}
+            </div>
+            <small className="hint">
+              {settings?.has_key
+                ? available(settings) <= 0
+                  ? "Бюджет исчерпан или в резерве"
+                  : "Лимит на ролик " +
+                    money(
+                      Math.min(available(settings), settings.max_run_budget),
+                    )
+                : "OpenRouter не подключён"}
+            </small>
+          </section>
+          <section className="preview">
+            <div className="between">
+              <b>Предпросмотр</b>
+              <small>9:16 · {duration} с</small>
+            </div>
+            <Preview
+              background={backgroundObj}
+              speakers={activeSpeakers}
+              subtitles={subtitles}
+              topic={topic}
+              duration={duration}
+            />
+            <small>Пример компоновки кадра</small>
+          </section>
+        </div>
+      ) : !job ? (
+        <div className="center">
+          {!error && <Loader2 className="spin" />}
+          <button onClick={() => go("jobs")}>К списку роликов</button>
+        </div>
+      ) : (
+        <>
+          <div className="between title-row">
+            <h1>{job.artifacts.script?.title || job.request.topic}</h1>
+            <span className={"status-badge " + job.status}>
+              {labels[job.status] || job.status}
+            </span>
           </div>
-        ) : (
           <div className="project-view">
             <div className="project-toolbar">
               <div className="tabs" role="tablist">
@@ -742,15 +851,28 @@ function App() {
                   )
                 )}
                 {job.artifacts.video && (
-                  <a className="icon-button" title="Скачать субтитры SRT"
-                    aria-label="Скачать субтитры SRT" download
-                    href={media(job.artifacts.video.replace(/video\.mp4$/, "captions.srt"))}>
+                  <a
+                    className="icon-button"
+                    title="Скачать субтитры SRT"
+                    aria-label="Скачать субтитры SRT"
+                    download
+                    href={media(
+                      job.artifacts.video.replace(
+                        /video\.mp4$/,
+                        "captions.srt",
+                      ),
+                    )}
+                  >
                     <Subtitles size={18} />
                   </a>
                 )}
                 {job.artifacts.quality && (
-                  <a className="icon-button" title="Скачать отчёт проверки"
-                    aria-label="Скачать отчёт проверки" href={`/api/jobs/${job.id}/quality`}>
+                  <a
+                    className="icon-button"
+                    title="Скачать отчёт проверки"
+                    aria-label="Скачать отчёт проверки"
+                    href={`/api/jobs/${job.id}/quality`}
+                  >
                     <CheckCircle2 size={18} />
                   </a>
                 )}
@@ -792,7 +914,11 @@ function App() {
                       preload="metadata"
                       onTimeUpdate={playbackMetrics}
                       onEnded={playbackMetrics}
-                      onError={() => setError("Браузер не смог воспроизвести видео. Скачайте MP4 и проверьте файл.")}
+                      onError={() =>
+                        setError(
+                          "Браузер не смог воспроизвести видео. Скачайте MP4 и проверьте файл.",
+                        )
+                      }
                       src={media(job.artifacts.video)}
                       poster={
                         job.artifacts.frames?.[0] &&
@@ -812,9 +938,7 @@ function App() {
                 </div>
                 <section className="result-details">
                   <h2>{running ? "Производство" : "Результат"}</h2>
-                  <p>
-                    {job.artifacts.script?.hook || job.request.topic}
-                  </p>
+                  <p>{job.artifacts.script?.hook || job.request.topic}</p>
                   {job.artifacts.review && (
                     <div
                       className={
@@ -852,19 +976,49 @@ function App() {
                   )}
                   {job.artifacts.quality && (
                     <div className="review">
-                      <h3><AudioLines size={18} /> Аудио и видео</h3>
-                      <p>{job.artifacts.quality.video.frames} кадров · {job.artifacts.quality.video.fps} fps · {job.artifacts.quality.video.black_frames} чёрных кадров</p>
-                      <p>Повторы фона: {job.artifacts.quality.background_loops} · Максимум без движения: {job.artifacts.quality.video.longest_freeze.toFixed(2)} с</p>
-                      <p>Синхронизация слов, p95: {Math.round(job.artifacts.quality.speech.word_offset_p95 * 1000)} мс · Пик: {job.artifacts.quality.speech.peak_dbfs} dBFS</p>
-                      <p>Проверено титров: {job.artifacts.quality.video.caption_checks}</p>
-                      {job.artifacts.quality.issues.map(issue => <p className="review-issue" key={issue}>{issue}</p>)}
+                      <h3>
+                        <AudioLines size={18} /> Аудио и видео
+                      </h3>
+                      <p>
+                        {job.artifacts.quality.video.frames} кадров ·{" "}
+                        {job.artifacts.quality.video.fps} fps ·{" "}
+                        {job.artifacts.quality.video.black_frames} чёрных кадров
+                      </p>
+                      <p>
+                        Повторы фона: {job.artifacts.quality.background_loops} ·
+                        Максимум без движения:{" "}
+                        {job.artifacts.quality.video.longest_freeze.toFixed(2)}{" "}
+                        с
+                      </p>
+                      <p>
+                        Синхронизация слов, p95:{" "}
+                        {Math.round(
+                          job.artifacts.quality.speech.word_offset_p95 * 1000,
+                        )}{" "}
+                        мс · Пик: {job.artifacts.quality.speech.peak_dbfs} dBFS
+                      </p>
+                      <p>
+                        Проверено титров:{" "}
+                        {job.artifacts.quality.video.caption_checks}
+                      </p>
+                      {job.artifacts.quality.issues.map((issue) => (
+                        <p className="review-issue" key={issue}>
+                          {issue}
+                        </p>
+                      ))}
                     </div>
                   )}
                   {job.artifacts.audio_review && (
-                    <div className={`review ${job.artifacts.audio_review.passed ? "passed" : ""}`}>
+                    <div
+                      className={`review ${job.artifacts.audio_review.passed ? "passed" : ""}`}
+                    >
                       <b>Проверка звучания</b>
                       <p>{job.artifacts.audio_review.summary}</p>
-                      {job.artifacts.audio_review.issues.map((issue, i) => <p className="review-issue" key={i}>{issue.time.toFixed(1)} с: {issue.description}</p>)}
+                      {job.artifacts.audio_review.issues.map((issue, i) => (
+                        <p className="review-issue" key={i}>
+                          {issue.time.toFixed(1)} с: {issue.description}
+                        </p>
+                      ))}
                     </div>
                   )}
                   {!running && job.artifacts.video && (
@@ -882,11 +1036,13 @@ function App() {
                           value={background}
                           onChange={(e) => setBackground(e.target.value)}
                         >
-                          {catalog.backgrounds.filter(b => !b.retired).map((b) => (
-                            <option value={b.id} key={b.id}>
-                              {b.name}
-                            </option>
-                          ))}
+                          {catalog.backgrounds
+                            .filter((b) => !b.retired)
+                            .map((b) => (
+                              <option value={b.id} key={b.id}>
+                                {b.name}
+                              </option>
+                            ))}
                         </select>
                         <label>
                           <input
@@ -1041,41 +1197,61 @@ function App() {
                       <img src={media(v!.path)} alt="" />
                       <div>
                         <b>{v!.title}</b>
-                        <small>{[v!.artist, v!.license].filter(Boolean).join(" · ")}</small>
+                        <small>
+                          {[v!.artist, v!.license].filter(Boolean).join(" · ")}
+                        </small>
                       </div>
                       <ExternalLink size={16} />
                     </a>
                   ))}
                 {backgroundObj && (
                   <div className="asset-credit">
-                    {backgroundObj.source.startsWith("https://") ? <a href={backgroundObj.source} target="_blank" rel="noreferrer">{backgroundObj.name} <ExternalLink size={14} /></a> : <b>{backgroundObj.name}</b>}
+                    {backgroundObj.source.startsWith("https://") ? (
+                      <a
+                        href={backgroundObj.source}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {backgroundObj.name} <ExternalLink size={14} />
+                      </a>
+                    ) : (
+                      <b>{backgroundObj.name}</b>
+                    )}
                     <p>{backgroundObj.credit || backgroundObj.source}</p>
                     <small>{backgroundObj.license}</small>
                   </div>
                 )}
                 <h2>Персонажи</h2>
-                {catalog.speakers.filter((s) => job.request.speaker_ids.includes(s.id)).map((s) => (
-                  <div className="asset-credit" key={s.id}>
-                    {s.source?.startsWith("https://") ? <a href={s.source} target="_blank" rel="noreferrer">{s.name} <ExternalLink size={14} /></a> : <b>{s.name}</b>}
-                    <small>{s.voice_label || s.voice}</small>
-                  </div>
-                ))}
+                {catalog.speakers
+                  .filter((s) => job.request.speaker_ids.includes(s.id))
+                  .map((s) => (
+                    <div className="asset-credit" key={s.id}>
+                      {s.source?.startsWith("https://") ? (
+                        <a href={s.source} target="_blank" rel="noreferrer">
+                          {s.name} <ExternalLink size={14} />
+                        </a>
+                      ) : (
+                        <b>{s.name}</b>
+                      )}
+                      <small>{s.voice_label || s.voice}</small>
+                    </div>
+                  ))}
               </div>
             )}
           </div>
-        )}
-      </main>
+        </>
+      )}
       {modal && (
         <div className="modal-backdrop" onClick={() => setModal(null)}>
           <section
             className="modal"
             role="dialog"
             aria-modal="true"
-            aria-label={modal === "settings" ? "Настройки" : "Новый рассказчик"}
+            aria-label="Новый рассказчик"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-header">
-              <h2>{modal === "settings" ? "Настройки" : "Новый рассказчик"}</h2>
+              <h2>Новый рассказчик</h2>
               <button
                 className="icon-button"
                 aria-label="Закрыть"
@@ -1084,26 +1260,16 @@ function App() {
                 <X size={20} />
               </button>
             </div>
-            {modal === "settings" ? (
-              <SettingsForm
-                settings={settings}
-                done={async () => {
-                  await refresh();
-                  setModal(null);
-                }}
-              />
-            ) : (
-              <SpeakerForm
-                done={async () => {
-                  await refresh();
-                  setModal(null);
-                }}
-              />
-            )}
+            <SpeakerForm
+              done={async () => {
+                await refresh();
+                setModal(null);
+              }}
+            />
           </section>
         </div>
       )}
-    </div>
+    </Workspace>
   );
 }
 
@@ -1140,11 +1306,17 @@ function Preview({
         </div>
       )}
       <div className="preview-shade" />
-      <span className="preview-tag">{pending ? "В работе" : "ПРЕВЬЮ"}</span>
+      <span className="preview-tag">{pending ? "В работе" : "Эскиз"}</span>
       {subtitles && (
         <div className="sample-caption">
-          {topic ? topic.split(" ").slice(0, 4).join(" ") : "ЭТОТ ФАКТ"}{" "}
-          <em>{topic ? "" : "ТЕБЯ УДИВИТ"}</em>
+          {topic.trim()
+            ? topic.trim().split(/\s+/).slice(0, 3).join(" ")
+            : "Как спасли"}
+          <em>
+            {topic.trim()
+              ? topic.trim().split(/\s+/).slice(3, 5).join(" ")
+              : "«Салют-7»?"}
+          </em>
         </div>
       )}
       <div
@@ -1238,7 +1410,8 @@ function SettingsForm({
         e.preventDefault();
         setBusy(true);
         try {
-          if (key) await post("/settings/key", { key });
+          setError("");
+          if (key.trim()) await post("/settings/key", { key: key.trim() });
           setKey("");
           await done();
         } catch (e) {
@@ -1253,34 +1426,150 @@ function SettingsForm({
         <input
           type="password"
           name="key"
+          required
           autoComplete="off"
           value={key}
           onChange={(e) => setKey(e.target.value)}
           placeholder={settings?.has_key ? "Ключ подключён" : "sk-or-v1-…"}
         />
       </label>
-      <div className="settings-models">
-        {Object.entries(settings?.models || {}).map(([role, model]) => (
-          <div key={role}>
-            <span>{agents[role] || role}</span>
-            <code>{model}</code>
-          </div>
-        ))}
+      <div className="row">
+        <button className="primary" disabled={busy || !key.trim()}>
+          {busy ? <Loader2 size={16} className="spin" /> : <Check size={16} />}{" "}
+          {settings?.has_key ? "Заменить ключ" : "Сохранить ключ"}
+        </button>
+        {settings?.has_key && (
+          <button
+            type="button"
+            className="danger"
+            disabled={busy}
+            onClick={async () => {
+              if (
+                !confirm(
+                  "Отключить ключ? Новые платные вызовы станут недоступны.",
+                )
+              )
+                return;
+              setBusy(true);
+              setError("");
+              try {
+                await api("/settings/key", { method: "DELETE" });
+                setKey("");
+                await done();
+              } catch (e) {
+                setError((e as Error).message);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Отключить ключ
+          </button>
+        )}
       </div>
-      <div className="settings-budget">
-        <span>Общий лимит</span>
-        <b>$10.00</b>
-        <span>Подтверждено</span>
-        <b>{money(settings?.usage.spent)}</b>
-        <span>В резерве</span>
-        <b>{money(settings?.usage.held)}</b>
-      </div>
-      {error && <p className="form-error">{error}</p>}
-      <button className="primary" disabled={busy}>
-        {busy ? <Loader2 size={16} className="spin" /> : <Check size={16} />}{" "}
-        Сохранить
-      </button>
+      {error && (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      )}
+      <details>
+        <summary>Модели и их роли</summary>
+        <div className="settings-models">
+          {Object.entries(settings?.models || {}).map(([role, model]) => (
+            <div key={role}>
+              <span>{agents[role] || role}</span>
+              <code>{model}</code>
+            </div>
+          ))}
+        </div>
+      </details>
     </form>
+  );
+}
+
+function BudgetForm({
+  settings,
+  done,
+}: {
+  settings: Settings;
+  done: () => Promise<void>;
+}) {
+  const [value, setValue] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const { usage, personal_budget, max_total_budget } = settings;
+  return (
+    <section className="card preferences">
+      <h2>Личный бюджет</h2>
+      <p className="muted">
+        Суммарный лимит на все ваши ролики. Укажите 0, чтобы остановить новые
+        платные вызовы.
+      </p>
+      <form
+        onSubmit={async (event) => {
+          event.preventDefault();
+          if (value === null || !value || busy) return;
+          setBusy(true);
+          setMessage("");
+          try {
+            await post("/settings/budget", { limit: Number(value) });
+            await done();
+            setValue(null);
+            setMessage("Лимит сохранён");
+          } catch (e) {
+            setMessage((e as Error).message);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <div className="row budget-editor">
+          <label>
+            Лимит в долларах, до {money(max_total_budget)}
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              max={max_total_budget}
+              required
+              value={value ?? personal_budget}
+              disabled={busy}
+              onChange={(event) => {
+                setMessage("");
+                setValue(event.target.value);
+              }}
+            />
+          </label>
+          <button
+            type="submit"
+            className="ctl"
+            disabled={busy || !value || Number(value) === personal_budget}
+          >
+            {busy ? (
+              <Loader2 className="spin" size={16} />
+            ) : (
+              <Check size={16} />
+            )}{" "}
+            Сохранить лимит
+          </button>
+        </div>
+        {message && <small role="status">{message}</small>}
+      </form>
+      <div className="settings-budget">
+        <span>Подтверждено</span>
+        <b>{money(usage.spent)}</b>
+        <span>В резерве</span>
+        <b>{money(usage.held)}</b>
+        <span>Остаток бюджета в студии</span>
+        <b>{money(available(settings))}</b>
+      </div>
+      {settings.has_key && (
+        <small>
+          Учтён остаток ключа на момент подключения. Расходы вне студии после
+          подключения здесь не видны.
+        </small>
+      )}
+    </section>
   );
 }
 function SpeakerForm({ done }: { done: () => Promise<void> }) {
@@ -1387,6 +1676,6 @@ function SpeakerForm({ done }: { done: () => Promise<void> }) {
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <Session>{(user, logout) => <App user={user} logout={logout} />}</Session>
   </React.StrictMode>,
 );

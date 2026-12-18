@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
-import { api, ApiError, isTransientError, post } from "../src/api.ts";
+import { api, ApiError, bindAuthor, isTransientError, post } from "../src/api.ts";
 
 const originalFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = originalFetch; });
+afterEach(() => { globalThis.fetch = originalFetch; bindAuthor(""); });
 
 for (const path of ["/jobs", "/jobs/parent/revisions"]) {
   test(`ambiguous ${path} submission retries with the same ID`, async () => {
@@ -43,4 +43,26 @@ test("retries are bounded when the server stays unavailable", async () => {
   globalThis.fetch = async () => { count++; return new Response("Unavailable", {status:503}); };
   await assert.rejects(post("/jobs"), ApiError);
   assert.equal(count, 2);
+});
+
+test("a lost response cannot replay a job after changing accounts", async () => {
+  bindAuthor("first");
+  let calls = 0;
+  globalThis.fetch = async (_url, options) => {
+    calls++;
+    assert.equal(new Headers(options?.headers).get("X-Studio-User"), "first");
+    bindAuthor("second");
+    throw new TypeError("Failed to fetch");
+  };
+  await assert.rejects(post("/jobs", {topic: "Private draft"}), TypeError);
+  assert.equal(calls, 1);
+});
+
+test("checking the current session does not assert the previous identity", async () => {
+  bindAuthor("previous");
+  globalThis.fetch = async (_url, options) => {
+    assert.equal(new Headers(options?.headers).has("X-Studio-User"), false);
+    return Response.json({id: "current"});
+  };
+  assert.deepEqual(await api("/me"), {id: "current"});
 });
