@@ -5,37 +5,95 @@ import ipaddress
 import json
 import socket
 from pathlib import Path
+from threading import Lock
 from urllib.parse import urlparse
 
 import httpx
 from bs4 import BeautifulSoup
 from PIL import Image, ImageOps
 
-from .config import DATA
+from . import config, store, workspaces
 
-CATALOG = DATA / "catalog.json"
+_catalog_lock = Lock()
 HEADERS = {"User-Agent": "BrainrotStudio/0.1 (local educational video editor)"}
 
 
-def catalog():
-    if not CATALOG.exists():
+def _catalog(directory):
+    path = directory / "catalog.json"
+    if not path.is_file():
         return {"backgrounds": [], "speakers": []}
-    return json.loads(CATALOG.read_text())
+    return json.loads(path.read_text())
+
+
+def _presets_dir():
+    # The dedicated preset tree must never point at an earlier user's working directory.
+    root = config.PRESETS_DIR
+    if root is None or workspaces.user_id() is None:
+        return None
+    if root == config.DATA or root.is_relative_to(config.DATA / "users"):
+        raise ValueError("PRESETS_DIR должен быть отдельной директорией с пресетами")
+    return root
+
+
+def catalog():
+    private = _catalog(config.data_dir())
+    presets = _presets_dir()
+    if presets is None:
+        return private
+    shared = _catalog(presets)
+    return {kind: [*shared[kind], *private[kind]] for kind in ("backgrounds", "speakers")}
 
 
 def save_catalog(value):
-    temp = CATALOG.with_suffix(".tmp")
-    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2))
-    temp.replace(CATALOG)
+    store.write_json(config.data_dir() / "catalog.json", value)
+
+
+def append_asset(kind, item):
+    # A background upload and a speaker submission can finish on separate threads.
+    # Do not write the merged list of read-only presets into the user's own catalog.
+    with _catalog_lock:
+        data = _catalog(config.data_dir())
+        data[kind].append(item)
+        save_catalog(data)
 
 
 def get_asset(kind, asset_id):
     return next((v for v in catalog()[kind] if v["id"] == asset_id), None)
 
 
+def _preset_paths(root):
+    data = _catalog(root)
+    for bg in data["backgrounds"]:
+        yield bg["path"]
+        yield bg.get("thumbnail", "").removeprefix("/media/")
+    for speaker in data["speakers"]:
+        yield speaker.get("portrait", "")
+        yield speaker.get("voice_reference", "")
+        yield from speaker.get("voice_previews", {}).values()
+
+
+def media_path(relative: str):
+    """Resolve a workspace-relative media path, including explicitly published presets."""
+    name = Path(relative)
+    if not name.parts or name.parts[0] not in {"media", "cache", "jobs"} or ".." in name.parts:
+        raise ValueError("Медиафайл не найден")
+    directory = config.data_dir()
+    path = (directory / name).resolve()
+    if not path.is_relative_to(directory):
+        raise ValueError("Медиафайл не найден")
+    if path.is_file() or name.parts[0] == "jobs":
+        return path
+    presets = _presets_dir()
+    if presets and str(name) in _preset_paths(presets):
+        preset = (presets / name).resolve()
+        if preset.is_relative_to(presets):
+            return preset
+    return path
+
+
 def local_path(relative: str):
-    path = (DATA / relative).resolve()
-    if not path.is_relative_to(DATA) or not path.is_file():
+    path = media_path(relative)
+    if not path.is_file():
         raise ValueError("Медиафайл не найден")
     return path
 
@@ -137,6 +195,6 @@ async def fetch_candidate(candidate, directory):
         )
     return {
         **candidate,
-        "path": str(path.relative_to(DATA)),
-        "preview": public_url(str(path.relative_to(DATA))),
+        "path": str(path.relative_to(config.data_dir())),
+        "preview": public_url(str(path.relative_to(config.data_dir()))),
     }

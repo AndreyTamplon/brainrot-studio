@@ -1,6 +1,7 @@
 """Opt-in paid black-box acceptance runs against the running local server.
 
-Uses ordinary public endpoints and durable reports; never modifies jobs, budgets or artifacts.
+Set STUDIO_SESSION to the value of brainrot_session from your local signed-in browser.
+New jobs use this account's OpenRouter budget. Keep the cookie out of command arguments.
 Rerun with the same report to observe existing jobs without submitting duplicates.
 """
 
@@ -8,6 +9,8 @@ import argparse
 import asyncio
 import hashlib
 import json
+import os
+import re
 import time
 from pathlib import Path
 
@@ -65,18 +68,58 @@ def save(path, report):
     temporary.replace(path)
 
 
+def local_origin(url):
+    # A browser cookie is valid across ports. Only allow an explicit local origin,
+    # never credentials, path prefixes, query strings, redirects or proxy routing.
+    match = re.fullmatch(
+        r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::([0-9]{1,5}))?/?",
+        url,
+        flags=re.IGNORECASE | re.ASCII,
+    )
+    if not match or (match[1] and not 1 <= int(match[1]) <= 65535):
+        raise ValueError("--url must be an HTTP(S) origin on localhost, 127.0.0.1 or [::1]")
+    return url.rstrip("/")
+
+
 async def main(args):
+    origin = local_origin(args.url)
+    session = os.getenv("STUDIO_SESSION", "")
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{43}", session):
+        raise ValueError("Set STUDIO_SESSION to the local brainrot_session cookie value")
     path = args.report.resolve()
     report = (
         json.loads(path.read_text()) if path.exists() else {"started": time.time(), "cases": {}}
     )
-    async with httpx.AsyncClient(base_url=args.url, timeout=30) as client:
+    async with httpx.AsyncClient(
+        base_url=origin,
+        timeout=30,
+        follow_redirects=False,
+        trust_env=False,
+        cookies={"brainrot_session": session},
+    ) as client:
 
         async def api(method, url, **kw):
-            result = await client.request(method, url, **kw)
-            result.raise_for_status()
-            return result.json()
+            try:
+                result = await client.request(method, url, **kw)
+            except httpx.TransportError:
+                raise ConnectionError("Could not reach the local studio") from None
+            if result.status_code in {401, 403}:
+                raise RuntimeError("Sign in again and refresh STUDIO_SESSION")
+            if not result.is_success:
+                # A redirect target or error page may contain credential material.
+                raise RuntimeError(f"Local studio returned HTTP {result.status_code}")
+            try:
+                body = result.json()
+            except ValueError:
+                raise RuntimeError("Expected JSON from the local studio") from None
+            if session in json.dumps(body):
+                raise RuntimeError("Refusing to record a response containing a session token")
+            return body
 
+        owner = (await api("GET", "/api/me"))["id"]
+        if report.setdefault("owner", owner) != owner:
+            raise RuntimeError("Use a separate --report for each studio account")
+        client.headers["X-Studio-User"] = owner
         settings = await api("GET", "/api/settings")
         report.setdefault(
             "starting_usage", {k: v for k, v in settings["usage"].items() if k != "entries"}
@@ -109,7 +152,7 @@ async def main(args):
             while True:
                 try:
                     job = await api("GET", f"/api/jobs/{entry['id']}")
-                except httpx.TransportError:
+                except ConnectionError:
                     if time.monotonic() > deadline:
                         raise
                     await asyncio.sleep(5)
@@ -158,4 +201,7 @@ if __name__ == "__main__":
     parser.add_argument("--cases", default=",".join(CASES))
     parser.add_argument("--max-cost", type=float, default=1.5)
     parser.add_argument("--timeout", type=int, default=3600)
-    raise SystemExit(asyncio.run(main(parser.parse_args())))
+    try:
+        raise SystemExit(asyncio.run(main(parser.parse_args())))
+    except (ValueError, RuntimeError, ConnectionError, TimeoutError) as exc:
+        parser.exit(1, f"{exc}\n")

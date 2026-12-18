@@ -118,7 +118,9 @@ async def test_reconciliation_backoff_does_not_starve_later_records(monkeypatch)
     assert len(store.claim_charge_rechecks()) == 16
 
 
-async def test_delayed_retry_does_not_block_other_jobs_and_cancel_prevents_retry(monkeypatch):
+async def test_delayed_retry_does_not_block_other_jobs_and_cancel_prevents_retry(
+    monkeypatch, owned_workspace
+):
     module = importlib.import_module("brainrot.app")
     monkeypatch.setattr(module, "queue", asyncio.Queue())
     monkeypatch.setattr(module, "active", {})
@@ -142,12 +144,12 @@ async def test_delayed_retry_does_not_block_other_jobs_and_cancel_prevents_retry
     try:
         await asyncio.wait_for(done.wait(), 1)
         assert calls == [first, second]
-        assert first in module.delayed
+        assert module.job_key(first) in module.delayed
         assert store.get_job(first)["artifacts"]["retry_after"] > 0
-        timer = module.delayed[first]
+        timer = module.delayed[module.job_key(first)]
         await module.cancel_job(first)
         await asyncio.gather(timer, return_exceptions=True)
-        assert first not in module.delayed
+        assert module.job_key(first) not in module.delayed
         assert store.get_job(first)["status"] == "cancelled"
     finally:
         worker.cancel()
@@ -241,7 +243,7 @@ def test_second_worker_cannot_recover_another_workers_jobs():
         assert store.get_job(job)["status"] == "queued"
 
 
-async def test_real_lifespan_recovers_checkpoint_after_shutdown(monkeypatch):
+async def test_real_lifespan_recovers_checkpoint_after_shutdown(monkeypatch, owned_workspace):
     module = importlib.import_module("brainrot.app")
     monkeypatch.setattr(module, "active", {})
     monkeypatch.setattr(module, "delayed", {})
@@ -290,7 +292,7 @@ async def test_misrouted_delegations_are_rejected_before_paying_a_specialist():
 
 @pytest.mark.parametrize("user_cancelled", [False, True])
 async def test_real_produce_wrapper_leaves_cancellation_status_to_queue(
-    monkeypatch, user_cancelled
+    monkeypatch, user_cancelled, owned_workspace
 ):
     import asyncio
     import importlib
@@ -353,9 +355,9 @@ async def test_speech_repairs_reuse_only_an_unchanged_confirmed_storyboard(
     if change_visual_intent:
         new["scenes"][0]["visual_query"] = "A different visual subject"
     await p.save_script(json.dumps(new))
-    assert (
-        p.artifacts.get("visual_complete") == p.artifacts["script_hash"]
-    ) is (not change_visual_intent and not rejected_visuals)
+    assert (p.artifacts.get("visual_complete") == p.artifacts["script_hash"]) is (
+        not change_visual_intent and not rejected_visuals
+    )
     assert "audio_complete" not in p.artifacts
     if rejected_visuals:
         assert p.artifacts["visual_revision"]

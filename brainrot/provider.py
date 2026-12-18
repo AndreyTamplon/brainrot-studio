@@ -14,7 +14,7 @@ from google.adk.models.llm_response import LlmResponse
 from google.genai import types
 from pydantic import Field
 
-from . import config, store
+from . import assets, config, store, workspaces
 
 BASE = "https://openrouter.ai/api/v1"
 
@@ -58,6 +58,7 @@ def extract_json(text: str):
 class Gateway:
     def __init__(self, job_id: str, limit: float = config.RUN_BUDGET):
         self.job_id, self.limit = job_id, limit
+        self.owner = workspaces.user_id()
         self.semaphore = asyncio.Semaphore(3)
         self.cancelled = False
         self.last_reconcile = 0
@@ -76,6 +77,7 @@ class Gateway:
             await reconcile_charges(self.job_id)
 
     def headers(self):
+        self.check()
         key = config.api_key()
         if not key:
             raise ProviderError("Добавьте ключ OpenRouter в настройках")
@@ -87,6 +89,8 @@ class Gateway:
         }
 
     def check(self):
+        if self.owner != workspaces.user_id():
+            raise ProviderError("Изменился владелец рабочего пространства")
         if self.cancelled:
             raise asyncio.CancelledError()
 
@@ -187,8 +191,12 @@ class Gateway:
     def safe_error(response):
         try:
             error = response.json().get("error", {})
-            return str(error.get("message", "Provider rejected request"))[:250]
-        except (ValueError, AttributeError):
+            message = str(error.get("message", "Provider rejected request"))
+            key = response.request.headers.get("Authorization", "").removeprefix("Bearer ")
+            if key:
+                message = message.replace(key, "[redacted]")
+            return message[:250]
+        except (ValueError, AttributeError, RuntimeError):
             return "Provider unavailable"
 
     async def speech_reserve(self, model, text, reference_text=""):
@@ -224,7 +232,7 @@ class Gateway:
         payload = {"model": model, "input": text, "response_format": "pcm" if pcm else "mp3"}
         reference = speaker.get("voice_reference")
         if reference:
-            audio = (config.DATA / reference).read_bytes()
+            audio = assets.local_path(reference).read_bytes()
             if len(audio) > 10_000_000:
                 raise ProviderError("Образец голоса слишком большой")
             payload["input_references"] = [

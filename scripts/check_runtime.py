@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -11,25 +12,58 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from brainrot import config, media, quality, store
+from brainrot import auth, config, media, quality, store, workspaces
 from brainrot.app import app
 from brainrot.schemas import RenderPlan
 
 
 async def main():
-    if (config.DATA / "studio.sqlite").exists() or any((config.DATA / "jobs").iterdir()):
+    # Starting the application recovers jobs for every account. Reject all existing
+    # state before entering the lifespan, even when the legacy root database is absent.
+    if any(
+        path.name not in {"jobs", "media", "cache"}
+        or path.is_symlink()
+        or not path.is_dir()
+        or any(path.iterdir())
+        for path in config.DATA.iterdir()
+    ):
         raise RuntimeError("Use a fresh isolated DATA_DIR, never the user's workspace")
+    if not (config.ROOT / "frontend/dist/index.html").is_file():
+        raise RuntimeError("Build the UI with npm --prefix frontend run build before the check")
+
     with TestClient(app) as client:
         assert client.get("/api/health").json()["ok"]
-        assert client.get("/").status_code == 200
-        assert client.get("/media/studio.sqlite").status_code == 404
+        assert 'id="root"' in client.get("/").text
+        assert client.get("/api/jobs").status_code == 401
+        assert client.get("/media/studio.sqlite").status_code == 401
         try:
             with store.worker_lease():
                 raise AssertionError("Second worker was not rejected")
         except RuntimeError:
             pass
-    bg, speech = config.DATA / "media/bg.mp4", config.DATA / "media/speech.wav"
-    Image.new("RGBA", (200, 300), (235, 40, 70, 220)).save(config.DATA / "media/portrait.png")
+
+        # Do not contact Keycloak, inherit an operator key or open a real browser session.
+        owner = secrets.token_hex(32)
+        user = {"id": owner, "name": "Runtime check", "email": "check@example.invalid"}
+        client.cookies.set(auth.SESSION_COOKIE, auth.issue_session(user))
+        assert client.get("/api/me").json() == user
+        assert client.get("/api/settings").json()["has_key"] is False
+        assert client.get("/media/studio.sqlite").status_code == 404
+        with workspaces.scope(owner):
+            result, check = await render_check()
+        url = "/media/" + result["video"]
+        assert client.get(url).status_code == 200
+        assert client.post("/auth/logout").status_code == 200
+        assert client.get(url).status_code == 401
+    print(
+        json.dumps({"uid": os.getuid(), "technical": result["technical"], "video": check}, indent=2)
+    )
+
+
+async def render_check():
+    data = config.data_dir()
+    bg, speech = data / "media/bg.mp4", data / "media/speech.wav"
+    Image.new("RGBA", (200, 300), (235, 40, 70, 220)).save(data / "media/portrait.png")
     await media.command(
         "ffmpeg",
         "-v",
@@ -70,7 +104,7 @@ async def main():
         }
         for sid in ("s1", "s2")
     }
-    target = config.DATA / "jobs/render"
+    target = data / "jobs/render"
     target.mkdir()
     result = await media.render(
         script,
@@ -86,9 +120,7 @@ async def main():
     assert not check["issues"] and check["frames"] == 76
     assert result["technical"]["background_loops"] == 0
     assert store.usage()["calls"] == 0
-    print(
-        json.dumps({"uid": os.getuid(), "technical": result["technical"], "video": check}, indent=2)
-    )
+    return result, check
 
 
 if __name__ == "__main__":

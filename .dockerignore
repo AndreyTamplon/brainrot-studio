@@ -16,3 +16,6 @@ docs/implementation.md
 .ruff_cache
 **/*.tsbuildinfo
 **/*.log
+
+final defence
+keycloak

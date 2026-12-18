@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import math
 import shutil
 import time
 import uuid
@@ -9,12 +10,14 @@ from typing import Annotated
 
 import httpx
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import assets, config, media, store
+from . import assets, auth, config, dashboard, media, store, workspaces
 from .schemas import JobRequest, Revision
 
 logger = logging.getLogger("brainrot")
@@ -24,116 +27,134 @@ delayed = {}
 RETRY_DELAYS = (15, 45)
 
 
+def job_key(job_id):
+    return workspaces.require_user(), job_id
+
+
 def enqueue(job_id):
-    previous = delayed.pop(job_id, None)
+    key = job_key(job_id)
+    previous = delayed.pop(key, None)
     if previous:
         previous.cancel()
     job = store.get_job(job_id)
     delay = max(0, job["artifacts"].get("retry_after", 0) - time.time())
     if not delay:
-        queue.put_nowait(job_id)
+        queue.put_nowait(key)
         return
 
     async def later():
         try:
             await asyncio.sleep(delay)
             if store.get_job(job_id)["status"] == "queued":
-                queue.put_nowait(job_id)
+                queue.put_nowait(key)
         finally:
-            if delayed.get(job_id) is asyncio.current_task():
-                delayed.pop(job_id, None)
+            if delayed.get(key) is asyncio.current_task():
+                delayed.pop(key, None)
 
-    delayed[job_id] = asyncio.create_task(later())
+    delayed[key] = asyncio.create_task(later())
 
 
 async def billing_worker():
     from .provider import reconcile_charges
 
     while True:
-        try:
-            await reconcile_charges()
-        except Exception as exc:  # noqa: BLE001 - billing must recover independently
-            logger.warning("Billing reconciliation failed (%s)", type(exc).__name__)
+        for owner in workspaces.owners():
+            try:
+                with workspaces.scope(owner):
+                    await reconcile_charges()
+            except Exception as exc:  # noqa: BLE001 - recover independently for each account
+                logger.warning("Billing reconciliation failed (%s)", type(exc).__name__)
         await asyncio.sleep(30)
 
 
 async def worker():
+    while True:
+        key = await queue.get()
+        owner, job_id = key
+        try:
+            with workspaces.scope(owner):
+                await run_job(job_id, key)
+        finally:
+            active.pop(key, None)
+            queue.task_done()
+
+
+async def run_job(job_id, key):
     from .engine import produce
     from .provider import ProviderError
 
-    while True:
-        job_id = await queue.get()
-        try:
-            job = store.get_job(job_id)
-            if job and job["status"] == "queued":
-                task = asyncio.create_task(produce(job_id))
-                active[job_id] = task
-                await task
-        except asyncio.CancelledError:
-            stopping = asyncio.current_task().cancelling()
-            status = store.get_job(job_id)["status"]
-            if job_id in active and status not in {"ready", "needs_review", "failed", "cancelled"}:
-                if stopping:
-                    store.update(
-                        job_id,
-                        status="queued",
-                        stage="recovering",
-                        error=None,
-                    )
-                else:
-                    store.update(job_id, status="cancelled", stage="cancelled")
+    try:
+        job = store.get_job(job_id)
+        if job and job["status"] == "queued":
+            task = asyncio.create_task(produce(job_id))
+            active[key] = task
+            await task
+    except asyncio.CancelledError:
+        stopping = asyncio.current_task().cancelling()
+        status = store.get_job(job_id)["status"]
+        if key in active and status not in {"ready", "needs_review", "failed", "cancelled"}:
             if stopping:
-                raise
-        except Exception as exc:  # noqa: BLE001 - isolate failures at the job boundary
-            logger.error("Job %s failed (%s)", job_id, type(exc).__name__)
-            transient = isinstance(exc, (TimeoutError, httpx.RequestError)) or (
-                isinstance(exc, ProviderError) and exc.retryable
-            )
-            job = store.get_job(job_id)
-            artifacts = job["artifacts"]
-            retries = artifacts.get("recovery_attempts", 0)
-            if transient and retries < len(RETRY_DELAYS):
-                artifacts["recovery_attempts"] = retries + 1
-                delay = RETRY_DELAYS[retries]
-                artifacts["retry_after"] = time.time() + delay
                 store.update(
-                    job_id, artifacts=artifacts, status="queued", stage="retrying", error=None
-                )
-                store.event(
                     job_id,
-                    "producer",
-                    "retry_scheduled",
-                    {
-                        "text": "Внешний сервис прервал запрос. Продолжение с сохранённых этапов.",
-                        "attempt": retries + 1,
-                        "delay_seconds": delay,
-                        "cause": type(exc).__name__,
-                    },
+                    status="queued",
+                    stage="recovering",
+                    error=None,
                 )
-                enqueue(job_id)
-                continue
-            message = (
-                "Внешний сервис недоступен после повторных попыток. Этапы сохранены; можно продолжить. "
-                "Неопределённые списания остаются в резерве бюджета."
-                if transient
-                else str(exc)[:500] or type(exc).__name__
+            else:
+                store.update(job_id, status="cancelled", stage="cancelled")
+        if stopping:
+            raise
+    except Exception as exc:  # noqa: BLE001 - isolate failures at the job boundary
+        logger.error("Job %s failed (%s)", job_id, type(exc).__name__)
+        transient = isinstance(exc, (TimeoutError, httpx.RequestError)) or (
+            isinstance(exc, ProviderError) and exc.retryable
+        )
+        job = store.get_job(job_id)
+        artifacts = job["artifacts"]
+        retries = artifacts.get("recovery_attempts", 0)
+        if transient and retries < len(RETRY_DELAYS):
+            artifacts["recovery_attempts"] = retries + 1
+            delay = RETRY_DELAYS[retries]
+            artifacts["retry_after"] = time.time() + delay
+            store.update(job_id, artifacts=artifacts, status="queued", stage="retrying", error=None)
+            store.event(
+                job_id,
+                "producer",
+                "retry_scheduled",
+                {
+                    "text": "Внешний сервис прервал запрос. Продолжение с сохранённых этапов.",
+                    "attempt": retries + 1,
+                    "delay_seconds": delay,
+                    "cause": type(exc).__name__,
+                },
             )
-            store.update(job_id, status="failed", error=message)
-        finally:
-            active.pop(job_id, None)
-            queue.task_done()
+            enqueue(job_id)
+            return
+        message = (
+            "Внешний сервис недоступен после повторных попыток. Этапы сохранены; можно продолжить. "
+            "Неопределённые списания остаются в резерве бюджета."
+            if transient
+            else str(exc)[:500] or type(exc).__name__
+        )
+        store.update(job_id, status="failed", error=message)
 
 
 @asynccontextmanager
 async def lifespan(app):
     global queue
     with store.worker_lease():
-        store.init()
         queue = asyncio.Queue()
+        pending = []
+        for owner in workspaces.owners():
+            with workspaces.scope(owner):
+                store.init()
+                pending.extend((job["created"], owner, job["id"]) for job in store.queued_jobs())
+        # Preserve the order of the single queue across restarts and accounts.
+        for _, owner, job_id in sorted(pending):
+            with workspaces.scope(owner):
+                enqueue(job_id)
         billing = asyncio.create_task(billing_worker())
         task = asyncio.create_task(worker())
-        for job in store.queued_jobs():
-            enqueue(job["id"])
         try:
             yield
         finally:
@@ -146,23 +167,21 @@ async def lifespan(app):
 
 
 app = FastAPI(title="Brainrot Studio", lifespan=lifespan)
+app.include_router(auth.router)
+app.include_router(dashboard.router)
+app.add_middleware(auth.SessionMiddleware)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
 
 
-@app.middleware("http")
-async def local_security(request: Request, call_next):
-    origin = request.headers.get("origin")
-    if request.method not in {"GET", "HEAD", "OPTIONS"} and origin:
-        from urllib.parse import urlparse
-
-        source = urlparse(origin)
-        if source.hostname not in {"localhost", "127.0.0.1"}:
-            return HTMLResponse("Cross-origin writes forbidden", status_code=403)
-    response = await call_next(request)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    response.headers["X-Frame-Options"] = "DENY"
-    return response
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path.rstrip("/") == "/api/settings/key":
+        return JSONResponse({"detail": "Некорректный ключ OpenRouter"}, status_code=422)
+    if request.url.path.rstrip("/") == "/api/settings/budget":
+        return JSONResponse(
+            {"detail": f"Введите сумму от 0 до {config.TOTAL_BUDGET:g} долларов"}, status_code=422
+        )
+    return await request_validation_exception_handler(request, exc)
 
 
 @app.get("/api/health")
@@ -170,7 +189,6 @@ def health():
     return {
         "ok": True,
         "ffmpeg": bool(shutil.which("ffmpeg")),
-        "configured": bool(config.api_key()),
     }
 
 
@@ -178,7 +196,7 @@ def health():
 def settings():
     return {
         "has_key": bool(config.api_key()),
-        "usage": store.usage(include_entries=False),
+        **store.budget_settings(),
         "models": {
             "producer": config.ORCHESTRATOR_MODEL,
             "writer": config.WRITER_MODEL,
@@ -192,6 +210,16 @@ def settings():
     }
 
 
+class BudgetInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    limit: float = Field(strict=True, ge=0, le=config.TOTAL_BUDGET, allow_inf_nan=False)
+
+
+@app.post("/api/settings/budget")
+def set_budget(body: BudgetInput):
+    return {"ok": True, **store.budget_settings(new_limit=body.limit)}
+
+
 class KeyInput(BaseModel):
     key: SecretStr
 
@@ -199,7 +227,7 @@ class KeyInput(BaseModel):
 @app.post("/api/settings/key")
 async def set_key(body: KeyInput):
     key = body.key.get_secret_value()
-    if not key.isascii() or not key.startswith("sk-or-") or any(c.isspace() for c in key):
+    if not config.valid_key(key):
         raise HTTPException(400, "Нужен полный ключ из кнопки Copy key, не скрытая строка")
     try:
         async with httpx.AsyncClient(timeout=20) as client:
@@ -210,14 +238,31 @@ async def set_key(body: KeyInput):
         raise HTTPException(502, "OpenRouter временно недоступен") from exc
     if not response.is_success:
         raise HTTPException(400, "OpenRouter не принял ключ")
-    data = response.json().get("data", {})
-    if data.get("limit") is None or data["limit"] > 10 or data.get("limit_reset"):
-        raise HTTPException(400, "Нужен ключ с суммарным лимитом не выше $10, без сброса")
     try:
-        config.save_key(key)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+        data = response.json()["data"]
+        limit = data.get("limit")
+        remaining = data.get("limit_remaining")
+        usage = data.get("usage")
+        for value in (limit, remaining, usage):
+            if value is not None and (type(value) not in (int, float) or not math.isfinite(value)):
+                raise ValueError
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError) as exc:
+        raise HTTPException(502, "Не удалось проверить лимит OpenRouter") from exc
+    if limit is None or not 0 <= limit <= 10 or data.get("limit_reset"):
+        raise HTTPException(400, "Нужен ключ с суммарным лимитом не выше $10, без сброса")
+    if remaining is None and usage is not None:
+        remaining = limit - usage
+    try:
+        store.save_verified_key(key, limit, remaining)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, "Не удалось безопасно сохранить ключ") from exc
     return {"ok": True, "limit": data.get("limit"), "remaining": data.get("limit_remaining")}
+
+
+@app.delete("/api/settings/key")
+def delete_key():
+    config.clear_key()
+    return {"ok": True}
 
 
 @app.get("/api/catalog")
@@ -225,7 +270,7 @@ async def get_catalog():
     catalog = assets.catalog()
     for background in catalog["backgrounds"]:
         if "duration" not in background:
-            background["duration"] = (await media.probe(config.DATA / background["path"]))[
+            background["duration"] = (await media.probe(assets.local_path(background["path"])))[
                 "duration"
             ]
     return catalog
@@ -254,11 +299,12 @@ def require_job(job_id):
 
 async def validate_assets(body):
     bg = assets.get_asset("backgrounds", body.background_id)
-    if not bg or not (config.DATA / bg["path"]).is_file():
+    path = assets.media_path(bg["path"]) if bg else None
+    if not path or not path.is_file():
         raise HTTPException(400, "Выберите доступный фон")
     if bg.get("retired"):
         raise HTTPException(400, "Этот фон снят с пресетов. Выберите запись геймплея.")
-    info = await media.probe(config.DATA / bg["path"])
+    info = await media.probe(path)
     if info["duration"] < body.duration:
         raise HTTPException(
             400,
@@ -304,21 +350,24 @@ async def cancel_job(job_id: str):
     if job["status"] not in {"queued", "running"}:
         raise HTTPException(409, "Задание уже завершено")
     store.update(job_id, status="cancelled", stage="cancelled")
-    timer = delayed.pop(job_id, None)
+    key = job_key(job_id)
+    timer = delayed.pop(key, None)
     if timer:
         timer.cancel()
-    if job_id in active:
-        active[job_id].cancel()
+    if key in active:
+        active[key].cancel()
     return {"ok": True}
 
 
 @app.post("/api/jobs/{job_id}/resume")
 async def resume_job(job_id: str):
     job = require_job(job_id)
-    if job_id in active:
+    if job_key(job_id) in active:
         raise HTTPException(409, "Остановка ещё выполняется. Повторите через несколько секунд.")
     if job["status"] not in {"failed", "interrupted", "cancelled", "needs_review"}:
         raise HTTPException(409, "Это задание нельзя продолжить")
+    if not config.api_key():
+        raise HTTPException(400, "Добавьте ключ OpenRouter")
     store.update(job_id, status="queued", stage="queued", error=None)
     enqueue(job_id)
     return {"ok": True}
@@ -331,7 +380,7 @@ async def revision(
     idempotency_key: Annotated[str | None, Header(max_length=128)] = None,
 ):
     parent = require_job(job_id)
-    if parent["status"] in {"queued", "running"} or job_id in active:
+    if parent["status"] in {"queued", "running"} or job_key(job_id) in active:
         raise HTTPException(409, "Дождитесь завершения текущего задания")
     request = {**parent["request"], "revision": body.instructions}
     if body.subtitles is not None:
@@ -375,7 +424,7 @@ async def events_stream(job_id: str, request: Request, after: int = 0):
 
     async def stream():
         cursor = after
-        while not await request.is_disconnected():
+        while not await request.is_disconnected() and auth.session_valid(request):
             for event in store.events(job_id, cursor):
                 cursor = event["id"]
                 yield f"id: {cursor}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
@@ -406,8 +455,6 @@ def quality_report(job_id: str):
     artifacts = job["artifacts"]
     if not artifacts.get("quality"):
         raise HTTPException(404, "Проверка ещё не выполнена")
-    from fastapi.responses import JSONResponse
-
     background = assets.get_asset("backgrounds", job["request"]["background_id"])
     return JSONResponse(
         {
@@ -454,7 +501,7 @@ async def upload(
         raise HTTPException(400, "Неподдерживаемый формат")
     asset_id = uuid.uuid4().hex[:12]
     relative = f"media/upload-{asset_id}{suffix}"
-    path = config.DATA / relative
+    path = config.data_dir() / relative
     size = 0
     try:
         with path.open("wb") as target:
@@ -473,7 +520,7 @@ async def upload(
                     raise ValueError("Изображение превышает 40 мегапикселей")
                 image.verify()
         else:
-            info = await probe(path)
+            info = await probe(path, upload=True)
             if kind == "voice" and (not info["has_audio"] or not 3 <= info["duration"] <= 45):
                 raise ValueError("Образец голоса: от 3 до 45 секунд с аудиодорожкой")
             if kind == "background" and not info["has_video"]:
@@ -484,18 +531,17 @@ async def upload(
     if kind == "background":
         thumb = path.with_suffix(".jpg")
         await thumbnail(path, thumb)
-        data = assets.catalog()
-        data["backgrounds"].append(
+        assets.append_asset(
+            "backgrounds",
             {
                 "id": asset_id,
                 "name": name or "Мой фон",
                 "path": relative,
-                "thumbnail": assets.public_url(str(thumb.relative_to(config.DATA))),
+                "thumbnail": assets.public_url(str(thumb.relative_to(config.data_dir()))),
                 "source": "User upload",
                 "license": "User supplied",
-            }
+            },
         )
-        assets.save_catalog(data)
     return {"id": asset_id, "path": relative, "url": assets.public_url(relative)}
 
 
@@ -532,9 +578,7 @@ def add_speaker(body: SpeakerInput):
         else "google/gemini-3.8-flash-lite-tts",
         "source": "User supplied",
     }
-    data = assets.catalog()
-    data["speakers"].append(speaker)
-    assets.save_catalog(data)
+    assets.append_asset("speakers", speaker)
     return speaker
 
 
@@ -569,12 +613,4 @@ else:
 
     @app.get("/", response_class=HTMLResponse)
     def setup():
-        return """<!doctype html><html lang="ru"><meta charset="utf-8"><title>Brainrot Studio</title>
-        <body><h1>Brainrot Studio</h1><form id="keyform"><label>OpenRouter API key
-        <input name="key" type="password" autocomplete="off" required></label>
-        <button>Сохранить ключ</button></form><p id="result"></p>
-        <script>document.querySelector('form').onsubmit=async e=>{e.preventDefault();
-        const input=document.querySelector('input');const r=await fetch('/api/settings/key',
-        {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:input.value})});
-        const data=await r.json();input.value='';document.querySelector('#result').textContent=
-        r.ok?'Ключ сохранён. Лимит: $'+data.limit:data.detail;};</script></body></html>"""
+        return "<h1>Brainrot Studio</h1><p>Соберите интерфейс командой npm --prefix frontend run build.</p>"

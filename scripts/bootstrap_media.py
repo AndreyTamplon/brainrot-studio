@@ -155,6 +155,8 @@ async def extra_gameplay(data):
                     pending,
                     timeout=600,
                 )
+                if (await media.probe(pending))["duration"] < 149:
+                    raise RuntimeError("Gameplay source is incomplete")
                 pending.replace(target)
         info = await media.probe(target)
         if info["duration"] < 149:

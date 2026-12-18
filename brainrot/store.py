@@ -1,11 +1,13 @@
 import json
+import math
 import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
 from tempfile import NamedTemporaryFile
 
-from .config import DATA, TOTAL_BUDGET
+from . import config
+from .config import TOTAL_BUDGET
 from .review_policy import accepted
 
 
@@ -30,7 +32,7 @@ def write_json(path, value):
 
 @contextmanager
 def connection():
-    db = sqlite3.connect(DATA / "studio.sqlite", timeout=30)
+    db = sqlite3.connect(config.data_dir() / "studio.sqlite", timeout=30)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA journal_mode=WAL")
     try:
@@ -45,7 +47,7 @@ def worker_lease():
     """One queue owner per data directory; a crashed process releases its OS lock."""
     import fcntl
 
-    with (DATA / "worker.lock").open("a") as handle:
+    with (config.DATA / "worker.lock").open("a") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
@@ -72,6 +74,10 @@ def init(*, recover=True):
           id TEXT PRIMARY KEY, job_id TEXT NOT NULL, time REAL NOT NULL,
           model TEXT NOT NULL, purpose TEXT NOT NULL, amount REAL NOT NULL,
           status TEXT NOT NULL, request_id TEXT, tokens INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS spending_policy (
+          singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+          personal_budget REAL NOT NULL CHECK(personal_budget>=0)
         );
         CREATE TABLE IF NOT EXISTS charge_rechecks (
           charge_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0,
@@ -186,6 +192,26 @@ class BudgetExceeded(RuntimeError):
     pass
 
 
+def _limits(db):
+    row = db.execute("SELECT personal_budget FROM spending_policy WHERE singleton=1").fetchone()
+    personal = row[0] if row else TOTAL_BUDGET
+    ceiling = config.key_ceiling()
+    effective = min(personal, TOTAL_BUDGET)
+    return personal, min(effective, ceiling) if ceiling is not None else effective
+
+
+def save_verified_key(key: str, limit: float, remaining: float | None):
+    # Serialize replacement with reservations and settlements. An outstanding hold
+    # already counts against the ceiling and must not add headroom when reconnecting.
+    with connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        spent = db.execute(
+            "SELECT COALESCE(SUM(amount),0) FROM charges WHERE status='settled'"
+        ).fetchone()[0]
+        ceiling = limit if remaining is None else spent + max(0, min(remaining, limit))
+        config.save_key(key, ceiling=ceiling)
+
+
 def reserve(job_id: str, model: str, purpose: str, amount: float, job_limit: float):
     charge_id = uuid.uuid4().hex
     with connection() as db:
@@ -194,7 +220,14 @@ def reserve(job_id: str, model: str, purpose: str, amount: float, job_limit: flo
         job_total = db.execute(
             "SELECT COALESCE(SUM(amount),0) FROM charges WHERE job_id=?", (job_id,)
         ).fetchone()[0]
-        if total + amount > TOTAL_BUDGET or job_total + amount > job_limit:
+        _, effective = _limits(db)
+        if (
+            not math.isfinite(amount)
+            or amount <= 0
+            or effective <= 0
+            or total + amount > effective
+            or job_total + amount > job_limit
+        ):
             raise BudgetExceeded("Лимит расходов достигнут. Платные вызовы остановлены.")
         db.execute(
             "INSERT INTO charges VALUES(?,?,?,?,?,?,?,?,?)",
@@ -227,23 +260,51 @@ def settle(charge_id, amount=None, request_id=None, tokens=0, uncertain=False):
             )
 
 
+def _usage(db, effective, job_id=None, *, include_entries=False):
+    where = " WHERE job_id=?" if job_id else ""
+    params = (job_id,) if job_id else ()
+    totals = dict(
+        db.execute(
+            "SELECT COALESCE(SUM(CASE WHEN status='settled' THEN amount ELSE 0 END),0) AS spent, "
+            "COALESCE(SUM(CASE WHEN status!='settled' THEN amount ELSE 0 END),0) AS held, "
+            "COALESCE(SUM(tokens),0) AS tokens,COUNT(*) AS calls FROM charges" + where,
+            params,
+        ).fetchone()
+    )
+    if include_entries:
+        totals["entries"] = [
+            dict(row) for row in db.execute("SELECT * FROM charges" + where, params)
+        ]
+    return {**totals, "limit": effective}
+
+
 def usage(job_id=None, *, include_entries=True):
     with connection() as db:
-        where = " WHERE job_id=?" if job_id else ""
-        params = (job_id,) if job_id else ()
-        totals = dict(
+        db.execute("BEGIN")
+        _, effective = _limits(db)
+        return _usage(db, effective, job_id, include_entries=include_entries)
+
+
+def budget_settings(*, new_limit=None):
+    """Read the selected policy, effective limit and ledger in one transaction."""
+    with connection() as db:
+        if new_limit is not None:
+            if not 0 <= new_limit <= TOTAL_BUDGET:
+                raise ValueError("Недопустимый лимит расходов")
+            db.execute("BEGIN IMMEDIATE")
             db.execute(
-                "SELECT COALESCE(SUM(CASE WHEN status='settled' THEN amount ELSE 0 END),0) AS spent, "
-                "COALESCE(SUM(CASE WHEN status!='settled' THEN amount ELSE 0 END),0) AS held, "
-                "COALESCE(SUM(tokens),0) AS tokens,COUNT(*) AS calls FROM charges" + where,
-                params,
-            ).fetchone()
-        )
-        if include_entries:
-            totals["entries"] = [
-                dict(row) for row in db.execute("SELECT * FROM charges" + where, params)
-            ]
-    return {**totals, "limit": TOTAL_BUDGET}
+                "INSERT INTO spending_policy VALUES(1, ?) "
+                "ON CONFLICT(singleton) DO UPDATE SET personal_budget=excluded.personal_budget",
+                (new_limit,),
+            )
+        else:
+            db.execute("BEGIN")
+        personal, effective = _limits(db)
+        return {
+            "personal_budget": personal,
+            "max_total_budget": TOTAL_BUDGET,
+            "usage": _usage(db, effective),
+        }
 
 
 def claim_charge_rechecks(job_id=None, limit=16):

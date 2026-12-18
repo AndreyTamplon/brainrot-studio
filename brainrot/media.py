@@ -13,7 +13,8 @@ from pathlib import Path
 from num2words import num2words
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from .config import DATA, ROOT
+from . import assets, config
+from .config import ROOT
 
 WIDTH, HEIGHT, FPS = 1080, 1920, 30
 
@@ -50,10 +51,13 @@ async def command(*args, timeout=600):
     return stdout.decode(errors="replace")
 
 
-async def probe(path):
+async def probe(path, *, upload=False):
+    # Uploaded files must be self-contained. Do not follow playlists or indirect inputs.
+    allowed = ("-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,wav,mp3,ogg")
     data = json.loads(
         await command(
             "ffprobe",
+            *(allowed if upload else ()),
             "-protocol_whitelist",
             "file,pipe",
             "-v",
@@ -109,7 +113,7 @@ def recognizer():
         os.getenv("WHISPER_MODEL", "small"),
         device="cpu",
         compute_type="int8",
-        download_root=str(DATA / "cache" / "whisper"),
+        download_root=str(config.DATA / "cache" / "whisper"),
         cpu_threads=4,
     )
 
@@ -246,10 +250,10 @@ def fit_font(text, max_width, size):
 def scene_overlay(scene, speaker, image, plan, target):
     canvas = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)
-    if image and (DATA / image["path"]).is_file():
+    if image and (illustration_path := assets.media_path(image["path"])).is_file():
         if plan.layout == "split":
             draw.rectangle((0, 0, WIDTH, 790), fill=(15, 16, 18, 255))
-        with Image.open(DATA / image["path"]) as source:
+        with Image.open(illustration_path) as source:
             illustration = ImageOps.contain(source.convert("RGBA"), (920, 640))
             x, y = (WIDTH - illustration.width) // 2, 120
             draw.rounded_rectangle(
@@ -271,8 +275,8 @@ def scene_overlay(scene, speaker, image, plan, target):
                     anchor="mt",
                 )
     portrait = speaker.get("portrait")
-    if portrait and (DATA / portrait).is_file():
-        with Image.open(DATA / portrait) as source:
+    if portrait and (portrait_path := assets.media_path(portrait)).is_file():
+        with Image.open(portrait_path) as source:
             avatar = source.convert("RGBA")
             box = avatar.getbbox()
             if box:
@@ -374,7 +378,7 @@ async def render_scene(
     overlay = scene_dir / "overlay.png"
     await asyncio.to_thread(scene_overlay, scene, speaker, None, plan, overlay)
     normalized = scene_dir / "speech.wav"
-    await prepare_audio(DATA / audio["path"], normalized, duration, plan.playback_speed)
+    await prepare_audio(assets.local_path(audio["path"]), normalized, duration, plan.playback_speed)
     inputs = [
         "-protocol_whitelist",
         "file,pipe",
@@ -613,10 +617,12 @@ async def render(script, speakers, visuals, audio, background, plan, directory, 
         seconds = max(0.1, sample["time"])
         frame = directory / f"review-{index}.jpg"
         await thumbnail(output, frame, seconds, width=720)
-        frames.append({**sample, "path": str(frame.relative_to(DATA)), "time": round(seconds, 2)})
+        frames.append(
+            {**sample, "path": str(frame.relative_to(config.data_dir())), "time": round(seconds, 2)}
+        )
     await command("ffmpeg", "-v", "error", "-i", output, "-f", "null", "-", timeout=180)
     return {
-        "video": str(output.relative_to(DATA)),
+        "video": str(output.relative_to(config.data_dir())),
         "frames": frames,
         "technical": {
             **info,

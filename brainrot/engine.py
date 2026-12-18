@@ -15,7 +15,17 @@ from google.adk.sessions import InMemorySessionService
 from google.adk.tools.agent_tool import AgentTool
 from google.genai import types
 
-from . import assets, audio_review, config, frame_review, media, quality, review_policy, store
+from . import (
+    assets,
+    audio_review,
+    config,
+    frame_review,
+    media,
+    quality,
+    review_policy,
+    store,
+    workspaces,
+)
 from .provider import Gateway, OpenRouterLlm, extract_json
 from .schemas import EvidenceReview, RenderPlan, Research, Review, Script, ScriptReview
 from .speech import validate_decimal_speech
@@ -49,7 +59,7 @@ class Production:
             for value in self.artifacts.get("audio", {}).values()
         ):
             self.artifacts.pop("audio_complete", None)
-        self.directory = config.DATA / "jobs" / job_id
+        self.directory = config.data_dir() / "jobs" / job_id
         self.directory.mkdir(exist_ok=True)
         self.gateway = Gateway(job_id, self.request["budget"])
         self.speakers = {
@@ -663,7 +673,7 @@ class Production:
                 ]
                 for candidate in fetched:
                     encoded = base64.b64encode(
-                        (config.DATA / candidate["path"]).read_bytes()
+                        (config.data_dir() / candidate["path"]).read_bytes()
                     ).decode()
                     parts.extend(
                         [
@@ -731,7 +741,7 @@ class Production:
                             }
                         ),
                     },
-                    frame_review.image_part(config.DATA / self.candidates[cid]["path"]),
+                    frame_review.image_part(config.data_dir() / self.candidates[cid]["path"]),
                 ]
             )
         message = await self.gateway.chat(
@@ -931,7 +941,7 @@ class Production:
             fingerprint = digest(
                 {"text": scene["text"], "speaker": speaker, "language": self.request["language"]}
             )
-            path = config.DATA / "cache" / f"speech-{fingerprint}.mp3"
+            path = config.data_dir() / "cache" / f"speech-{fingerprint}.mp3"
             metadata = path.with_suffix(".json")
             result = None
             if path.is_file() and metadata.is_file():
@@ -939,7 +949,7 @@ class Production:
                     cached = json.loads(metadata.read_text())
                     if (
                         cached.get("hash") == fingerprint
-                        and cached.get("path") == str(path.relative_to(config.DATA))
+                        and cached.get("path") == str(path.relative_to(config.data_dir()))
                         and cached.get("duration", 0) > 0
                         and cached.get("words")
                     ):
@@ -965,7 +975,7 @@ class Production:
                 if not alignment["words"]:
                     raise RuntimeError("Не удалось распознать речь. Проверьте голос и язык.")
                 result = {
-                    "path": str(path.relative_to(config.DATA)),
+                    "path": str(path.relative_to(config.data_dir())),
                     "duration": info["duration"],
                     "hash": fingerprint,
                     **alignment,
@@ -1127,7 +1137,7 @@ class Production:
                 self.speakers,
                 self.artifacts["visuals"],
                 self.artifacts["audio"],
-                config.DATA / background["path"],
+                assets.local_path(background["path"]),
                 plan,
                 output_dir,
                 self.request["subtitles"],
@@ -1148,7 +1158,7 @@ class Production:
         self.stage("review")
         if self.artifacts.get("quality", {}).get("version") != quality.VERSION:
             self.artifacts["quality"] = await quality.audit(
-                config.DATA / self.artifacts["video"],
+                config.data_dir() / self.artifacts["video"],
                 self.artifacts["timeline"],
                 self.request["language"],
                 self.request["subtitles"],
@@ -1164,7 +1174,7 @@ class Production:
         ):
             self.artifacts["audio_review"] = await audio_review.review(
                 self.gateway,
-                config.DATA / self.artifacts["video"],
+                config.data_dir() / self.artifacts["video"],
                 self.request["language"],
                 " ".join(scene["text"] for scene in self.artifacts["script"]["scenes"]),
             )
@@ -1510,12 +1520,13 @@ class Production:
             await self.finish_project("Сохранённый ролик прошёл все актуальные проверки.")
             return
         sessions = InMemorySessionService()
-        await sessions.create_session(app_name="brainrot", user_id="local", session_id=self.id)
+        owner = workspaces.user_id() or "local"
+        await sessions.create_session(app_name="brainrot", user_id=owner, session_id=self.id)
         runner = Runner(app_name="brainrot", agent=self.agents(), session_service=sessions)
         started = time.time()
         try:
             async for event in runner.run_async(
-                user_id="local",
+                user_id=owner,
                 session_id=self.id,
                 new_message=types.Content(
                     role="user",

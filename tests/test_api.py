@@ -3,21 +3,21 @@ import importlib
 import io
 
 import pytest
-from fastapi.testclient import TestClient
 from PIL import Image
 
-from brainrot import assets, config, media, store
-from brainrot.app import app
+from brainrot import assets, config, media, store, workspaces
+
+pytestmark = pytest.mark.usefixtures("owned_workspace")
 
 
 @pytest.fixture
-def client(isolated_data, monkeypatch):
+def client(owned_workspace, monkeypatch, session_client):
     async def probe(_):
         return {"duration": 120}
 
     monkeypatch.setattr(media, "probe", probe)
     monkeypatch.setattr(config, "api_key", lambda: "test-key-not-returned")
-    (isolated_data / "media" / "background.mp4").write_bytes(b"fixture")
+    (owned_workspace / "media" / "background.mp4").write_bytes(b"fixture")
     assets.save_catalog(
         {
             "backgrounds": [{"id": "bg", "path": "media/background.mp4"}],
@@ -25,7 +25,7 @@ def client(isolated_data, monkeypatch):
         }
     )
     # No lifespan: queue stays idle, so API tests cannot make paid model calls.
-    return TestClient(app)
+    return session_client(workspaces.require_user())
 
 
 def brief(**changes):
@@ -56,8 +56,8 @@ async def test_shutdown_preserves_pending_queue(monkeypatch):
     monkeypatch.setattr(module, "queue", pending)
     monkeypatch.setattr(module, "active", {})
     first, second = store.create_job(brief()), store.create_job(brief())
-    await pending.put(first)
-    await pending.put(second)
+    await pending.put(module.job_key(first))
+    await pending.put(module.job_key(second))
     started = asyncio.Event()
 
     async def produce(job_id):
@@ -85,7 +85,7 @@ async def test_shutdown_does_not_resurrect_terminal_job(monkeypatch, status):
     monkeypatch.setattr(module, "queue", pending)
     monkeypatch.setattr(module, "active", {})
     job_id = store.create_job(brief())
-    await pending.put(job_id)
+    await pending.put(module.job_key(job_id))
     started = asyncio.Event()
 
     async def produce(job):
@@ -129,7 +129,7 @@ async def test_worker_recovery_is_bounded_and_keeps_artifacts(monkeypatch, failu
         raise TimeoutError() if transient else ValueError("Invalid media")
 
     monkeypatch.setattr(engine, "produce", produce)
-    await pending.put(job_id)
+    await pending.put(module.job_key(job_id))
     worker = asyncio.create_task(module.worker())
     await asyncio.wait_for(pending.join(), timeout=2)
     worker.cancel()
@@ -165,7 +165,7 @@ def test_resume_waits_for_cancellation_cleanup(client, monkeypatch):
     module = importlib.import_module("brainrot.app")
     job = client.post("/api/jobs", json=brief()).json()
     store.update(job["id"], status="cancelled")
-    monkeypatch.setitem(module.active, job["id"], object())
+    monkeypatch.setitem(module.active, module.job_key(job["id"]), object())
     assert client.post(f"/api/jobs/{job['id']}/resume").status_code == 409
     assert (
         client.post(f"/api/jobs/{job['id']}/revisions", json={"instructions": "Revise"}).status_code
@@ -200,12 +200,12 @@ def test_job_cancel_resume_and_revision(client):
     assert child["artifacts"] == {"audio": {"s1": "cached"}}
 
 
-def test_api_validation_and_secret_boundary(client, isolated_data):
+def test_api_validation_and_secret_boundary(client, owned_workspace):
     assert client.post("/api/jobs", json=brief(background_id="missing")).status_code == 400
     assert client.post("/api/jobs", json=brief(speaker_ids=[])).status_code == 422
     assert client.get("/api/jobs/missing").status_code == 404
     assert "test-key" not in client.get("/api/settings").text
-    (isolated_data / "media" / "secret.env").write_text("secret")
+    (owned_workspace / "media" / "secret.env").write_text("secret")
     assert client.get("/media/media/secret.env").status_code == 404
     assert client.get("/media/studio.sqlite").status_code == 404
     assert (
