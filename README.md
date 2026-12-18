@@ -1,21 +1,24 @@
 # Brainrot Studio
 
-Учебный проект по курсу «Мультиагентные системы»: локальная студия коротких видео. Пользователь задаёт тему, язык, фон и рассказчиков; система исследует тему, пишет сценарий, подбирает изображения, озвучивает реплики и собирает вертикальный MP4.
+Brainrot Studio помогает создавать короткие вертикальные видео. Автор задаёт тему, язык, фон и рассказчиков. Агенты исследуют тему, пишут сценарий и подбирают иллюстрации. Медиамодуль озвучивает реплики и собирает вертикальный MP4.
 
 ## Как устроено
 
-Продюсер на Google ADK управляет четырьмя подагентами: исследователем, сценаристом, визуализатором и монтажёром. Они обмениваются структурированными артефактами. Проверки возвращают замечания продюсеру для адресной доработки. TTS, Whisper и FFmpeg используются как инструменты.
+Продюсер на Google ADK распределяет задачи между исследователем, сценаристом, визуализатором и монтажёром. Каждый этап сохраняет результат. Если проверка находит ошибку, продюсер выбирает, что переделать. Например, при замене фона можно сохранить сценарий и озвучку.
 
-- React / TypeScript / Vite — интерфейс; FastAPI — API и очередь заданий.
+- React, TypeScript и Vite — интерфейс.
+- Keycloak — регистрация и вход.
+- FastAPI — API, очередь заданий и события.
 - Google ADK + OpenRouter — агенты, поиск и модельные проверки.
 - Fish Audio / Gemini TTS — озвучка, faster-whisper — распознавание и тайминги.
 - FFmpeg / PyAV / Pillow — монтаж и пословные субтитры.
 - SQLite — история, события и учёт расходов.
 
-Подробнее: [архитектура](docs/design.md).
+В [описании архитектуры](docs/design.md) показаны компоненты приложения и связи между агентами. В [разборе метрик](docs/agent-evaluation.md) приведены результаты экспериментов и формулы расчёта показателей студии.
 
 ## Возможности
 
+- Вход через Keycloak, личные черновики, медиатека, настройки, бюджет и статистика.
 - Русский и английский, 1–3 рассказчика, длительность 15–90 секунд.
 - Игровые фоны и загрузка собственных материалов.
 - Исследование с источниками и иллюстрациями Wikimedia Commons.
@@ -25,279 +28,59 @@
 
 ## Локальный запуск
 
-Нужны Python 3.12 или 3.13, [uv](https://docs.astral.sh/uv/), Node.js 22+ и FFmpeg/ffprobe в PATH.
+Для запуска нужны Docker с Compose v2.24 или новее и свободные порты 8000 и 8080. Запустите контейнеры из корня проекта.
 
 ```sh
-cp .env.example .env
-uv sync --frozen
-uv run python scripts/bootstrap_media.py
-uv run python -c 'from brainrot.media import recognizer; recognizer()'
-./run.sh
+docker compose up -d --build --wait
+docker compose ps
+curl -fsS http://localhost:8000/api/health
 ```
 
-Откройте http://127.0.0.1:8000. Для другого порта: `PORT=8001 ./run.sh`.
+[Compose](compose.yaml) запускает два контейнера. `studio` отдаёт React, API и медиа, а `keycloak` обслуживает вход. Дождитесь статуса `healthy` у обоих. Если запуск прервался, проверьте `docker compose logs --tail=80 keycloak studio`.
 
-Укажите свой `OPENROUTER_API_KEY` в `.env` или через настройки интерфейса. Интерфейс принимает ключ с суммарным лимитом не выше $10 без периодического сброса. Модели и лимиты задаются в `.env.example`. Генерация использует платные API; стандартный предел — $1.50 на задание и $10 суммарно.
+1. Откройте [студию](http://localhost:8000/) и нажмите **Зарегистрироваться**. Используйте именно `localhost`, чтобы адрес возврата и cookie совпали. В локальной версии пароль должен содержать минимум 10 символов. Почта для подтверждения и восстановления пароля не настроена.
+2. Задайте тему и нажмите **В черновики**. Черновик появится в разделе **Мои ролики**. В **Медиатеке** можно добавить личный фон и рассказчика. Для этих действий ключ OpenRouter не нужен.
+3. Для генерации добавьте личный ключ OpenRouter в **Настройках**. Нужен суммарный лимит до $10 без периодического сброса. Там же можно уменьшить личный бюджет или установить 0, чтобы остановить новые платные вызовы. По умолчанию действует предел $1.50 на задание и $10 на аккаунт. Списание и резерв учитываются отдельно. При подключении студия учитывает доступный остаток ключа. Последующие траты вне студии ей неизвестны.
+4. Выберите фон, язык и рассказчиков, запустите генерацию. В карточке ролика видны события агентов. В **Статистике** отражаются только ваши задания за выбранный период.
 
-Установка пресетов скачивает и перекодирует медиа, первая загрузка Whisper скачивает модель. Готовые ролики, кэши и база не входят в репозиторий: они создаются в `data/`. Предпросмотры голосов появляются только при наличии локальных образцов.
+Файл `.env` для старта не требуется. Модели и лимиты расходов перечислены в [.env.example](.env.example). Для остановки без удаления томов выполните `docker compose stop`, для повторного запуска — `docker compose up -d --wait`.
 
-## Docker
+### Данные и общие материалы
 
-Для публикации на сервере перейдите к [развёртыванию на VPS](#развёртывание-на-vps-с-нуля). Для локального запуска создайте `.env` из `.env.example` и выполните команды ниже.
+По умолчанию Docker хранит данные студии в томе `workspace`, аккаунты Keycloak в `identity`. Том студии содержит базу сеансов и папки `users/<id>` с отдельными базами SQLite, загрузками, кэшем и результатами. Веб-приложение не наследует общий ключ из окружения. Ключ автора хранится в зашифрованном виде. В локальной конфигурации ключ шифрования создаётся при первом сохранении в `/app/data/.secrets/`. Сохраняйте оба тома. Команда `docker compose down -v` удалит их.
+
+Чтобы хранить материалы на хосте, **перед первым запуском** задайте `STUDIO_VOLUME=./data` в `.env`. Нужен доступ Docker к каталогу и право записи для UID 1000. Смена тома не переносит файлы. Студия не назначает историю однопользовательской версии первому зарегистрированному автору.
+
+Общий каталог изначально пуст. Можно загрузить свои материалы через интерфейс. Для установки [общих пресетов](docs/media-credits.md) запустите скрипт в контейнере.
 
 ```sh
-mkdir -p data
-docker compose build
-docker compose run --rm studio python scripts/bootstrap_media.py
-docker compose up
+docker compose exec -e DATA_DIR=/app/data/presets studio python scripts/bootstrap_media.py
 ```
 
-На Linux каталог `data/` должен быть доступен для записи UID 1000. Локальный сервер и контейнер не должны одновременно использовать одну базу. Ключ для контейнера храните в файле `.env` на хосте.
+Скрипт загружает файлы из внешних источников и перекодирует видео. Это может занять несколько минут. В общий каталог помещайте только материалы, доступные всем авторам. При первом распознавании речи Whisper скачает модель. Медиа и модель в Git не входят.
+
+### Разработка с Python на хосте
+
+Для запуска API вне контейнера нужны Python 3.12 или 3.13, [uv](https://docs.astral.sh/uv/), Node.js 22.12+ и FFmpeg с ffprobe. Оставьте Keycloak в Docker. Остановите контейнер `studio`, если он уже занимает порт 8000.
+
+```sh
+docker compose up -d --build --wait keycloak
+PRESETS_DIR="$PWD/data/presets" ./run.sh
+```
+
+Адрес остаётся [http://localhost:8000/](http://localhost:8000/). По умолчанию этот вариант использует локальную папку `data/`. Не запускайте два обработчика с одной базой.
 
 ## Развёртывание на VPS с нуля
 
-После подготовки сервера выберите **один** способ запуска. Для [Docker Compose](#docker-compose-на-vps) нужен Docker на хосте. Для [systemd](#запуск-через-systemd) Python и инструменты сборки устанавливаются на сам VPS. Оба варианта используют один порт и одну базу SQLite, поэтому одновременно их запускать нельзя.
+Текущий [Compose](compose.yaml) предназначен для разработки на одном компьютере. Перед публикацией многопользовательской версии подготовьте отдельную конфигурацию.
 
-### 1. Подготовьте сервер и домен
+- Задайте HTTPS-адреса приложения и Keycloak. Перенесите Keycloak из `start-dev` в серверный режим с постоянной БД, например PostgreSQL. Настройте правила регистрации, подтверждение почты, восстановление пароля и резервные копии.
+- Укажите внешний `STUDIO_URL` и `KEYCLOAK_ISSUER`, внутренний адрес realm `KEYCLOAK_INTERNAL_URL` и `KEYCLOAK_CLIENT_ID`. Обновите адреса в [клиенте Keycloak](keycloak/brainrot-realm.json) для возврата после входа (`/auth/callback`) и выхода (`/`). Изменения JSON при старте не заменят уже созданный realm.
+- В [FastAPI](brainrot/app.py) добавьте внешний домен в доверенные хосты. В Nginx сохраните исходные `Host` и `Origin`, отключите буферизацию потока событий, исключите параметры запроса авторизации из логов. Оставьте порты приложения и служебных проверок закрытыми извне.
+- Вынесите ключ шифрования Fernet за пределы данных, например в файл `/run/secrets/studio_master_key` только для чтения. Для существующих ключей перенесите исходный секрет. При его замене сохранённые ключи авторов перестанут расшифровываться.
+- Перед переключением трафика проверьте вход и выход, изоляцию двух аккаунтов, работу событий, выдачу медиа и сохранность данных после перезапуска.
 
-Подключитесь к чистому серверу Ubuntu 26.04 LTS по SSH от имени пользователя с правом `sudo`. Создайте A-запись поддомена с публичным IPv4 сервера. Для сайта откройте TCP-порты 80 и 443. В примерах замените `video.example.org` своим доменом, а `192.0.2.10` своим IP.
-
-Nginx работает на хосте. Он принимает HTTPS-запросы, проверяет пароль и передаёт их приложению на `127.0.0.1:8000`. Порт 8000 оставьте локальным. У всех участников демонстрации общие файлы, история и бюджет.
-
-```sh
-umask 022
-sudo apt update
-sudo apt install -y git curl nginx apache2-utils certbot
-sudo systemctl enable --now nginx
-sudo install -d -m 755 -o "$(id -un)" /opt/brainrot-studio
-git clone https://github.com/AndreyTamplon/brainrot-studio.git /opt/brainrot-studio
-cd /opt/brainrot-studio || exit 1
-```
-
-### 2. Запустите приложение
-
-#### Docker Compose на VPS
-
-Установите [Docker Engine и плагин Compose для Ubuntu](https://docs.docker.com/engine/install/ubuntu/#install-using-the-apt-repository). Выполняйте команды из `/opt/brainrot-studio`.
-
-[Dockerfile](Dockerfile) собирает интерфейс в Node.js 22 и копирует готовые файлы в образ с Python 3.12 и FFmpeg. Один контейнер `studio` обслуживает интерфейс, API и медиа. [Compose](compose.yaml) публикует порт контейнера только на `127.0.0.1:8000` хоста и перезапускает контейнер после перезагрузки VPS, если вы не остановили его вручную.
-
-**Подготовьте данные и соберите образ.** Контейнер работает от UID 1000. Создайте для него каталог `data/`, который Compose подключит как `/app/data`. В нём сохраняются SQLite, загруженные файлы, кэш Whisper и готовые ролики.
-
-```sh
-sudo systemctl enable --now docker
-sudo docker compose version
-test -e .env || install -m 600 .env.example .env
-sudo install -d -o 1000 -g 1000 -m 700 data
-sudo docker compose config --quiet
-sudo docker compose build studio
-```
-
-**Настройки.** Для первого запуска ключ можно оставить пустым. Для генерации задайте `OPENROUTER_API_KEY` в `.env` на VPS. Compose передаёт переменные из файла в контейнер. Если ввести ключ только в интерфейсе, он потеряется при пересоздании контейнера. Если меняете `.env` у работающей студии, дождитесь завершения заданий и выполните `sudo docker compose up -d --force-recreate --wait studio`.
-
-**Медиатека по желанию.** До запуска сервиса выполните `sudo docker compose run --rm studio python scripts/bootstrap_media.py`. Временный контейнер запишет пресеты в тот же каталог данных. Если нужны только свои материалы, пропустите этот шаг.
-
-**Запустите и проверьте контейнер.** Параметр [`--wait`](https://docs.docker.com/reference/cli/docker/compose/up/) позволяет дождаться успешной проверки `/api/health`.
-
-```sh
-sudo docker compose up -d --wait --wait-timeout 180 studio
-sudo docker compose ps
-sudo docker compose exec -T studio test -w /app/data
-sudo test -s data/studio.sqlite
-```
-
-В выводе `ps` ожидайте статус `healthy`. При ошибке посмотрите `sudo docker compose logs --tail=80 studio`. Дальше переходите к [проверке приложения](#3-проверьте-приложение-на-сервере).
-
-<details>
-<summary>Как обновить установку Docker Compose</summary>
-
-Дождитесь завершения активных заданий. Из корня проекта соберите новый образ, затем остановите контейнер, чтобы во время копирования в SQLite не было записей. Архив содержит ключ и пользовательские данные. Храните его вне репозитория в закрытом каталоге.
-
-```sh
-git pull --ff-only &&
-sudo docker compose build studio &&
-sudo install -d -m 700 /var/backups/brainrot-studio &&
-sudo docker compose stop studio &&
-sudo tar -czf "/var/backups/brainrot-studio/$(date -u +%Y%m%dT%H%M%SZ).tar.gz" .env data &&
-sudo docker compose up -d --wait --wait-timeout 180 studio &&
-curl -fsS http://127.0.0.1:8000/api/health
-```
-
-Если архив не удалось создать, верните остановленный контейнер командой `sudo docker compose start studio` и проверьте свободное место перед повторной попыткой.
-
-</details>
-
-#### Запуск через systemd
-
-Этот раздел нужен только для установки без Docker. Установите [Node.js](https://packages.ubuntu.com/source/resolute/web/nodejs) версии 22.12 или новее, npm и [uv](https://docs.astral.sh/uv/getting-started/installation/). Python 3.12 установит uv.
-
-```sh
-sudo apt install -y ffmpeg fonts-dejavu-core nodejs npm pipx
-sudo install -d -m 755 -o "$(id -un)" /opt/brainrot-python
-pipx install uv
-export PATH="$HOME/.local/bin:$PATH"
-uv --version
-node --version
-npm --version
-```
-
-Установите зависимости по `uv.lock` и `frontend/package-lock.json`. FastAPI подключает `frontend/dist` при старте, поэтому соберите интерфейс до запуска службы.
-
-```sh
-export UV_PYTHON_INSTALL_DIR=/opt/brainrot-python
-uv sync --managed-python --frozen --no-dev --python 3.12
-npm --prefix frontend ci
-npm --prefix frontend run build
-```
-
-Создайте отдельного пользователя для службы. Дайте ему доступ на запись к каталогу данных и файлу настроек. Секреты храните только на сервере.
-
-```sh
-sudo useradd --system --user-group --home-dir "$PWD/data" --no-create-home --shell /usr/sbin/nologin brainrot-app
-sudo install -d -o brainrot-app -g brainrot-app -m 700 data
-test -e .env || sudo install -o brainrot-app -g brainrot-app -m 600 .env.example .env
-sudo -H -u brainrot-app .venv/bin/python -c 'from brainrot.app import app; from pathlib import Path; assert Path("frontend/dist/index.html").read_bytes()'
-```
-
-**Медиатека по желанию.** Студию можно запустить без пресетов и загрузить свои материалы через интерфейс. Для установки пресетов выполните `sudo -H -u brainrot-app .venv/bin/python scripts/bootstrap_media.py`.
-
-Для одной очереди заданий и базы SQLite достаточно одного процесса Uvicorn. Выполните `sudoedit /etc/systemd/system/brainrot-studio.service` и вставьте конфигурацию из блока ниже.
-
-<details>
-<summary>Конфигурация службы</summary>
-
-```ini
-[Unit]
-Description=Brainrot Studio
-After=network-online.target
-
-[Service]
-User=brainrot-app
-WorkingDirectory=/opt/brainrot-studio
-ExecStart=/opt/brainrot-studio/.venv/bin/uvicorn brainrot.app:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log
-Restart=on-failure
-RestartSec=5
-UMask=0077
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ReadWritePaths=/opt/brainrot-studio/data /opt/brainrot-studio/.env
-
-[Install]
-WantedBy=multi-user.target
-```
-
-</details>
-
-Включите автозапуск службы. Журнал доступен через `sudo journalctl -u brainrot-studio -n 40 --no-pager`.
-
-```sh
-sudo systemctl daemon-reload
-sudo systemctl enable --now brainrot-studio
-```
-
-### 3. Проверьте приложение на сервере
-
-Для обоих способов запуска команда одна.
-
-```sh
-curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8000/api/health
-```
-
-Ожидайте `"ok":true` и `"ffmpeg":true`. До добавления ключа OpenRouter значение `"configured":false` нормально. Доступны интерфейс, медиатека, загрузка файлов и история. Для генерации нужны ключ и доступ с VPS к API провайдера.
-
-<details>
-<summary>Если не удалось подготовить пресеты</summary>
-
-Если загрузка фонов возвращает `404`, в [скрипте](scripts/bootstrap_media.py) замените оба вхождения `Srinivasan-78/study-brainrot-generator` на `Srinivasan-78/devshed`, сохранив `GAMEPLAY_COMMIT`. На одном ядре при тайм-ауте перекодирования увеличьте `timeout` для FFmpeg с 600 до 1800 секунд и выберите профиль `veryfast`. При использовании Docker после правок повторите сборку образа и запуск скрипта.
-
-</details>
-
-### 4. Настройте HTTPS и вход по паролю
-
-Когда домен указывает на VPS, получите сертификат Let’s Encrypt через [Certbot](https://eff-certbot.readthedocs.io/en/stable/using.html#webroot). Для проверки домена используйте каталог стартовой страницы Nginx `/var/www/html`. Задайте отдельные логин и пароль для сайта. Команда `htpasswd` запросит пароль интерактивно.
-
-```sh
-sudo certbot certonly --webroot -w /var/www/html -d video.example.org --deploy-hook "systemctl reload nginx"
-printf 'Логин для сайта> '
-read -r login
-sudo test -e /etc/nginx/brainrot.htpasswd || sudo install -m 640 -g www-data /dev/null /etc/nginx/brainrot.htpasswd
-sudo htpasswd -B /etc/nginx/brainrot.htpasswd "$login"
-```
-
-Выполните `sudoedit /etc/nginx/conf.d/brainrot-studio.conf`. Вставьте конфигурацию ниже и замените домен во всём примере, включая пути к сертификату. Basic Auth защищает интерфейс, `/api/` и `/media/`.
-
-<details>
-<summary>Конфигурация Nginx для одного домена</summary>
-
-```nginx
-map $http_origin $brainrot_origin_allowed {
-    default 0;
-    "" 1;
-    "https://video.example.org" 1;
-}
-
-server {
-    listen 80;
-    server_name video.example.org;
-    location ^~ /.well-known/acme-challenge/ { root /var/www/html; }
-    location / { return 301 https://video.example.org$request_uri; }
-}
-
-server {
-    listen 443 ssl;
-    server_name video.example.org;
-    ssl_certificate /etc/letsencrypt/live/video.example.org/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/video.example.org/privkey.pem;
-    if ($host != video.example.org) { return 404; }
-    if ($brainrot_origin_allowed = 0) { return 403; }
-
-    auth_basic "Brainrot Studio";
-    auth_basic_user_file /etc/nginx/brainrot.htpasswd;
-    client_max_body_size 250m;
-    add_header Cache-Control "private, no-store" always;
-
-    location / {
-        proxy_pass http://127.0.0.1:8000;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
-        proxy_set_header Host 127.0.0.1:8000;
-        proxy_set_header Origin "";
-        proxy_set_header Authorization "";
-        proxy_set_header X-Forwarded-Proto https;
-        proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_buffering off;
-        proxy_request_buffering off;
-        proxy_read_timeout 600s;
-    }
-}
-```
-
-</details>
-
-[Приложение](brainrot/app.py) рассчитано на локальные запросы. Поэтому Nginx проверяет внешний `Host` и переданный браузером `Origin` до того, как подставить локальный `Host` и убрать `Origin`. Заголовок `Authorization` с паролем сайта остаётся в Nginx. Отключение буферизации позволяет видеть ход задания сразу.
-
-```sh
-sudo nginx -t && sudo systemctl reload nginx
-sudo systemctl enable --now certbot.timer
-sudo certbot renew --dry-run
-```
-
-### 5. Проверьте доступ с другого компьютера
-
-```sh
-dig +short video.example.org A
-curl -sSI https://video.example.org/
-curl -sSI --resolve video.example.org:443:192.0.2.10 https://video.example.org/
-```
-
-Оба HTTPS-запроса без пароля должны вернуть `401` и заголовок `WWW-Authenticate`. Откройте сайт в браузере, войдите и проверьте, что загружаются интерфейс и каталог, а при наличии фона воспроизводится видео.
-
-**Что учесть при проверке**
-
-- Если работает только запрос с `--resolve`, сравните ответ DNS с IP сервера. Провайдер может хранить предыдущую запись до истечения её TTL. Команда с `--resolve` проверяет HTTPS для домена на указанном IP без изменения системного DNS.
-- Для входа напрямую по `https://IP/` нужен отдельный сертификат на IP. Если поддерживаете оба адреса, назначьте блок с IP-сертификатом основным через `listen 443 ssl default_server` для соединений без SNI и добавьте HTTPS-адрес IP в список разрешённых источников.
-- Если локальный `/api/health` отвечает, а внешние запросы зависают, проверьте порты 80 и 443 в панели хостинга и журналы Nginx. Повторите проверку из другой сети. Успешный ответ приложения сам по себе не подтверждает доступ к платным моделям.
+Для прежнего варианта с одним общим входом сохранена [отдельная инструкция для VPS, Docker и systemd](docs/deployment-single-user.md) на ревизии `06d2c30`.
 
 ## Проверки
 
@@ -311,22 +94,23 @@ npm --prefix frontend test
 npm --prefix frontend run build
 ```
 
-Эти проверки не вызывают платные модели. `scripts/check_runtime.py` проверяет UI/API и настоящий рендер; ему нужен отдельный пустой `DATA_DIR`. `scripts/audit_backgrounds.py` и `scripts/audit_video.py` проверяют уже существующие материалы.
+Эти проверки не вызывают платные модели. Скрипт `scripts/check_runtime.py` проверяет интерфейс, API и сборку видео в отдельном пустом каталоге `DATA_DIR`. `scripts/audit_backgrounds.py` и `scripts/audit_video.py` проверяют уже существующие материалы.
 
-`scripts/smoke.py` и `scripts/acceptance.py` вызывают **платные API**. Smoke запускается при остановленном сервере; acceptance обращается к работающему серверу. Подробности и результаты: [проверки](docs/validation.md).
+`scripts/smoke.py` и `scripts/acceptance.py` вызывают **платные API**. Для первого скрипта остановите сервер. Второй обращается к работающему серверу. См. [условия запуска и результаты](docs/validation.md).
 
 ## Ограничения и данные
 
-Приложение рассчитано на одного локального пользователя и один worker. Это не публичный многопользовательский сервис. При генерации текст, изображения, голосовые образцы и финальная аудиодорожка для проверки передаются OpenRouter и поставщикам моделей; Whisper работает локально.
+Несколько авторов могут работать одновременно. Один обработчик берёт ролики из общей очереди по одному. В рамках задания озвучка и подбор иллюстраций могут идти параллельно. При генерации текст, изображения, голосовые образцы и финальная аудиодорожка для проверки передаются OpenRouter и поставщикам моделей. Whisper работает локально.
 
 Автоматические проверки не гарантируют фактическую точность, качество юмора или точное сходство голоса. Перед использованием результата нужен просмотр человеком. Неопределённые расходы после сетевых ошибок остаются зарезервированными до сверки с провайдером.
 
-Медиа не включены в исходники. Персонажи, голоса и игровые записи имеют отдельные условия использования: [источники и атрибуция](docs/media-credits.md). Для распространения роликов используйте материалы с подходящими разрешениями.
+Медиа не включены в исходники. Персонажи, голоса и игровые записи имеют разные [условия использования и атрибуции](docs/media-credits.md). Для распространения роликов используйте материалы с подходящими разрешениями.
 
 ## Структура
 
 - `brainrot/` — API, агенты, хранение, медиа и проверки.
 - `frontend/` — интерфейс и его тесты.
+- `keycloak/` — локальный realm, клиент и тема входа.
 - `scripts/` — установка пресетов, диагностика и проверки.
 - `tests/` — тесты Python.
 - `docs/` — архитектура, результаты проверок и источники.
@@ -340,7 +124,7 @@ npm --prefix frontend run build
 
 ## Используемые LLM-провайдер, модели и их назначение
 
-Внешние модели вызываются через **OpenRouter API** с одним `OPENROUTER_API_KEY`. OpenRouter служит шлюзом к моделям Xiaomi, Google и Fish Audio. Google ADK управляет агентами и их инструментами; отдельный ключ Google для этого не нужен.
+Для вызова внешних моделей через **OpenRouter API** каждое задание использует личный ключ автора. Переменная `OPENROUTER_API_KEY` предназначена для отдельных скриптов командной строки. OpenRouter служит шлюзом к моделям Xiaomi, Google и Fish Audio. Google ADK управляет агентами и их инструментами. Отдельный ключ Google для этого не нужен.
 
 В `.env.example` заданы следующие модели по умолчанию:
 
