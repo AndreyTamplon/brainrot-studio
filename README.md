@@ -301,6 +301,8 @@ curl -sSI --resolve video.example.org:443:192.0.2.10 https://video.example.org/
 
 ## Проверки
 
+[Эксперименты со сценариями](docs/experiments/README.md) — обнаружение ошибок, стоимость повторной проверки и объём речи для разной длительности.
+
 ```sh
 uv run pytest -q
 uv run ruff check brainrot scripts tests

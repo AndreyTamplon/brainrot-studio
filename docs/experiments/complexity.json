@@ -1,0 +1,440 @@
+[
+  {
+    "result": {
+      "name": "solo15",
+      "job": "dcdecc728006",
+      "requested": 15,
+      "speakers": 1,
+      "words": 30,
+      "raw": 13.766251,
+      "speed": 0.918,
+      "actual": 15.035,
+      "speech_s": 28.526093512999978,
+      "render_s": 18.24004717600019,
+      "audit_s": 7.267349835999994,
+      "total_s": 54.03349052500016,
+      "passed": true,
+      "issues": [],
+      "usage": {
+        "spent": 0.00489,
+        "held": 0,
+        "tokens": 0,
+        "calls": 3,
+        "limit": 0.5
+      }
+    },
+    "charges": [
+      [
+        0.001755,
+        "settled"
+      ],
+      [
+        0.001575,
+        "settled"
+      ],
+      [
+        0.00156,
+        "settled"
+      ]
+    ],
+    "scenes": [
+      {
+        "id": "s1",
+        "speaker_id": "a",
+        "text": "Как устроить книжный обмен в классе и не потерять любимую книгу?",
+        "visual_query": "",
+        "visual_caption": ""
+      },
+      {
+        "id": "s2",
+        "speaker_id": "a",
+        "text": "Принеси одну книгу, выбери другую и запиши обмен в журнал.",
+        "visual_query": "",
+        "visual_caption": ""
+      },
+      {
+        "id": "s3",
+        "speaker_id": "a",
+        "text": "А чтобы вернуть любимую книгу, сразу договорись о сроках!",
+        "visual_query": "",
+        "visual_caption": ""
+      }
+    ],
+    "quality": {
+      "version": 3,
+      "video_sha256": "0513cb143e48b2433151779c571b9f5ec99bd3ac2ee598d8bd5a23e9df86e31e",
+      "passed": true,
+      "issues": [],
+      "video": {
+        "frames": 451,
+        "fps": 30,
+        "max_frame_gap": 0.033984,
+        "black_frames": 0,
+        "longest_freeze": 0.0,
+        "caption_checks": 30,
+        "caption_failures": [],
+        "minimum_caption_coverage": 0.952,
+        "issues": []
+      },
+      "speech": {
+        "similarity": 1.0,
+        "transcript": "Как устроить книжный обмен в классе и не потерять любимую книгу? Принеси одну книгу, выбери другую и запиши обмен в журнал. А чтобы вернуть любимую книгу, сразу договорись о сроках!",
+        "matched_words": 30,
+        "expected_words": 30,
+        "word_offset_p95": 0.036,
+        "word_offset_median": -0.005,
+        "word_offset_max": 0.043,
+        "peak_dbfs": -4.13,
+        "rms_dbfs": -18.85,
+        "leading_silence": 0.02,
+        "trailing_silence": 0.18,
+        "longest_silence": 0.28,
+        "scene_audio": [
+          {
+            "scene_id": "s1",
+            "active_rms_dbfs": -17.84,
+            "join_sample_jump": 0
+          },
+          {
+            "scene_id": "s2",
+            "active_rms_dbfs": -17.35,
+            "join_sample_jump": 0.0
+          },
+          {
+            "scene_id": "s3",
+            "active_rms_dbfs": -17.83,
+            "join_sample_jump": 0.0
+          }
+        ],
+        "scene_level_spread_db": 0.49,
+        "issues": []
+      },
+      "background_loops": 0
+    },
+    "tts_usd": 0.00489
+  },
+  {
+    "result": {
+      "name": "solo30",
+      "job": "296cdf3c378b",
+      "requested": 30,
+      "speakers": 1,
+      "words": 58,
+      "raw": 25.886875,
+      "speed": 0.863,
+      "actual": 30.136,
+      "speech_s": 53.49342260699996,
+      "render_s": 37.51889222599948,
+      "audit_s": 14.930896214000313,
+      "total_s": 105.94321104699975,
+      "passed": true,
+      "issues": [],
+      "usage": {
+        "spent": 0.00963,
+        "held": 0,
+        "tokens": 0,
+        "calls": 6,
+        "limit": 0.5
+      }
+    },
+    "charges": [
+      [
+        0.001755,
+        "settled"
+      ],
+      [
+        0.001575,
+        "settled"
+      ],
+      [
+        0.001215,
+        "settled"
+      ],
+      [
+        0.001245,
+        "settled"
+      ],
+      [
+        0.001545,
+        "settled"
+      ],
+      [
+        0.002295,
+        "settled"
+      ]
+    ],
+    "scenes": [
+      {
+        "id": "s1",
+        "speaker_id": "a",
+        "text": "Как устроить книжный обмен в классе и не потерять любимую книгу?",
+        "visual_query": "",
+        "visual_caption": ""
+      },
+      {
+        "id": "s2",
+        "speaker_id": "a",
+        "text": "Принеси одну книгу, выбери другую и запиши обмен в журнал.",
+        "visual_query": "",
+        "visual_caption": ""
+      },
+      {
+        "id": "s3",
+        "speaker_id": "a",
+        "text": "А если захочется забрать свою книгу обратно?",
+        "visual_query": "",
+        "visual_caption": ""
+      },
+      {
+        "id": "s4",
+        "speaker_id": "a",
+        "text": "Сразу укажи в журнале, когда её нужно вернуть.",
+        "visual_query": "",
+        "visual_caption": ""
+      },
+      {
+        "id": "s5",
+        "speaker_id": "a",
+        "text": "А что делать, если одну книгу выбрали сразу два человека?",
+        "visual_query": "",
+        "visual_caption": ""
+      },
+      {
+        "id": "s6",
+        "speaker_id": "a",
+        "text": "Устрой очередь! Пока один читает, другой выбирает следующую книгу. И никаких споров!",
+        "visual_query": "",
+        "visual_caption": ""
+      }
+    ],
+    "quality": {
+      "version": 3,
+      "video_sha256": "ff7bd49e5ad2519102a67e12d094c29a3a613505ad59aa13d64e8e1db2428664",
+      "passed": true,
+      "issues": [],
+      "video": {
+        "frames": 904,
+        "fps": 30,
+        "max_frame_gap": 0.034049,
+        "black_frames": 0,
+        "longest_freeze": 0.0,
+        "caption_checks": 58,
+        "caption_failures": [],
+        "minimum_caption_coverage": 0.943,
+        "issues": []
+      },
+      "speech": {
+        "similarity": 1.0,
+        "transcript": "Как устроить книжный обмен в классе и не потерять любимую книгу? Принеси одну книгу, выбери другую и запиши обмен в журнал. А если захочется забрать свою книгу обратно? Сразу укажи в журнале, когда ее нужно вернуть. А что делать, если одну книгу выбрали сразу два человека? Устрой очередь, пока один читает, другой выбирает следующую книгу. и никаких споров",
+        "matched_words": 58,
+        "expected_words": 58,
+        "word_offset_p95": 0.096,
+        "word_offset_median": -0.012,
+        "word_offset_max": 0.249,
+        "peak_dbfs": -4.37,
+        "rms_dbfs": -19.22,
+        "leading_silence": 0.04,
+        "trailing_silence": 0.2,
+        "longest_silence": 0.3,
+        "scene_audio": [
+          {
+            "scene_id": "s1",
+            "active_rms_dbfs": -17.03,
+            "join_sample_jump": 0
+          },
+          {
+            "scene_id": "s2",
+            "active_rms_dbfs": -18.06,
+            "join_sample_jump": 0.0
+          },
+          {
+            "scene_id": "s3",
+            "active_rms_dbfs": -18.1,
+            "join_sample_jump": 0.0
+          },
+          {
+            "scene_id": "s4",
+            "active_rms_dbfs": -17.66,
+            "join_sample_jump": 0.0
+          },
+          {
+            "scene_id": "s5",
+            "active_rms_dbfs": -18.23,
+            "join_sample_jump": 0.0
+          },
+          {
+            "scene_id": "s6",
+            "active_rms_dbfs": -18.32,
+            "join_sample_jump": 0.0
+          }
+        ],
+        "scene_level_spread_db": 1.29,
+        "issues": []
+      },
+      "background_loops": 0
+    },
+    "tts_usd": 0.00963
+  },
+  {
+    "result": {
+      "name": "duo30",
+      "job": "35d500c75627",
+      "requested": 30,
+      "speakers": 2,
+      "words": 58,
+      "raw": 20.113689,
+      "speed": 0.85,
+      "actual": 23.769,
+      "speech_s": 57.42853686000035,
+      "render_s": 29.53690034599913,
+      "audit_s": 10.765308880000703,
+      "total_s": 97.73074608600018,
+      "passed": true,
+      "issues": [],
+      "usage": {
+        "spent": 0.00963,
+        "held": 0,
+        "tokens": 0,
+        "calls": 6,
+        "limit": 0.5
+      }
+    },
+    "charges": [
+      [
+        0.001755,
+        "settled"
+      ],
+      [
+        0.001575,
+        "settled"
+      ],
+      [
+        0.001215,
+        "settled"
+      ],
+      [
+        0.001245,
+        "settled"
+      ],
+      [
+        0.001545,
+        "settled"
+      ],
+      [
+        0.002295,
+        "settled"
+      ]
+    ],
+    "scenes": [
+      {
+        "id": "s1",
+        "speaker_id": "a",
+        "text": "Как устроить книжный обмен в классе и не потерять любимую книгу?",
+        "visual_query": "",
+        "visual_caption": ""
+      },
+      {
+        "id": "s2",
+        "speaker_id": "b",
+        "text": "Принеси одну книгу, выбери другую и запиши обмен в журнал.",
+        "visual_query": "",
+        "visual_caption": ""
+      },
+      {
+        "id": "s3",
+        "speaker_id": "a",
+        "text": "А если захочется забрать свою книгу обратно?",
+        "visual_query": "",
+        "visual_caption": ""
+      },
+      {
+        "id": "s4",
+        "speaker_id": "b",
+        "text": "Сразу укажи в журнале, когда её нужно вернуть.",
+        "visual_query": "",
+        "visual_caption": ""
+      },
+      {
+        "id": "s5",
+        "speaker_id": "a",
+        "text": "А что делать, если одну книгу выбрали сразу два человека?",
+        "visual_query": "",
+        "visual_caption": ""
+      },
+      {
+        "id": "s6",
+        "speaker_id": "b",
+        "text": "Устрой очередь! Пока один читает, другой выбирает следующую книгу. И никаких споров!",
+        "visual_query": "",
+        "visual_caption": ""
+      }
+    ],
+    "quality": {
+      "version": 3,
+      "video_sha256": "ada92ee9ecb631670d95dd211349e4d42c1cb61e15def78fc34539dc12f4d80a",
+      "passed": true,
+      "issues": [],
+      "video": {
+        "frames": 713,
+        "fps": 30,
+        "max_frame_gap": 0.033984,
+        "black_frames": 0,
+        "longest_freeze": 0.0,
+        "caption_checks": 56,
+        "caption_failures": [],
+        "minimum_caption_coverage": 0.94,
+        "issues": []
+      },
+      "speech": {
+        "similarity": 1.0,
+        "transcript": "Как устроить книжный обмен в классе и не потерять любимую книгу? Принеси одну книгу, выбери другую и запиши обмен в журнал. А если захочется забрать свою книгу обратно? Сразу укажи в журнале, когда ее нужно вернуть. А что делать, если одну книгу выбрали сразу два человека? Устрой очередь, пока один читает, другой выбирает следующую книгу и никаких споров.",
+        "matched_words": 58,
+        "expected_words": 58,
+        "word_offset_p95": 0.036,
+        "word_offset_median": -0.008,
+        "word_offset_max": 0.14,
+        "peak_dbfs": -5.64,
+        "rms_dbfs": -19.24,
+        "leading_silence": 0.04,
+        "trailing_silence": 0.28,
+        "longest_silence": 0.32,
+        "scene_audio": [
+          {
+            "scene_id": "s1",
+            "active_rms_dbfs": -17.41,
+            "join_sample_jump": 0
+          },
+          {
+            "scene_id": "s2",
+            "active_rms_dbfs": -18.07,
+            "join_sample_jump": 0.0
+          },
+          {
+            "scene_id": "s3",
+            "active_rms_dbfs": -18.36,
+            "join_sample_jump": 0.0
+          },
+          {
+            "scene_id": "s4",
+            "active_rms_dbfs": -18.19,
+            "join_sample_jump": 0.0
+          },
+          {
+            "scene_id": "s5",
+            "active_rms_dbfs": -18.11,
+            "join_sample_jump": 0.0
+          },
+          {
+            "scene_id": "s6",
+            "active_rms_dbfs": -17.83,
+            "join_sample_jump": 0.0
+          }
+        ],
+        "scene_level_spread_db": 0.95,
+        "issues": []
+      },
+      "background_loops": 0
+    },
+    "tts_usd": 0.00963
+  }
+]
